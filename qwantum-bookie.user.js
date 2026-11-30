@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.17
+// @version      1.24.18
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -109,7 +109,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.17';
+const SCRIPT_VERSION = '1.24.18';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -4564,6 +4564,17 @@ const player = Math.max(0, Number(playerHits || 0));
 const faction = Math.max(0, Number(factionHits || 0));
 return faction > 0 ? player / faction * 100 : 0;
 }
+function calculateRankedWarAggregate(wars) {
+const totals = (Array.isArray(wars) ? wars : []).reduce((sum, war) => {
+const playerHits = Math.max(0, Number(war?.playerHits || 0));
+const factionHits = Math.max(0, Number(war?.factionHits || 0));
+if (!Number.isFinite(playerHits) || !Number.isFinite(factionHits)) return sum;
+sum.playerHits += playerHits;
+sum.factionHits += factionHits;
+return sum;
+}, { playerHits: 0, factionHits: 0 });
+return { ...totals, percent: calculateRankedWarPercent(totals.playerHits, totals.factionHits) };
+}
 function calculateLiveRankedWarHits(attacks, playerId, factionId, opponentFactionId) {
 const successfulResults = new Set(['Attacked', 'Mugged', 'Hospitalized', 'Arrested', 'Looted', 'Special', 'Bounty']);
 const qualifying = (Array.isArray(attacks) ? attacks : []).filter(attack => {
@@ -4949,7 +4960,9 @@ const warTarget = Number(goalsTargets.warHitPercent || 0);
 const regularMet = period ? goalRows.filter(goal => goal.target > 0 && Number(period.values?.[goal.key] || 0) >= goal.target).length : 0;
 const completedWars = rankedWars.filter(war => war.status !== 'active');
 const activeWars = rankedWars.filter(war => war.status === 'active');
-const warsMet = completedWars.length > 0 && completedWars.every(war => Number(war.percent || 0) >= warTarget);
+const warAggregate = calculateRankedWarAggregate(completedWars);
+const warAggregateFinal = completedWars.length > 0 && rankedWarWarnings.length === 0 && warAggregate.factionHits > 0;
+const warsMet = warAggregateFinal && warAggregate.percent >= warTarget;
 const requirementsMet = regularMet + (warsMet ? 1 : 0);
 const periodReady = period && !(goalsMonthView === 'current' && staleMonth);
 body.innerHTML = `
@@ -4959,7 +4972,7 @@ body.innerHTML = `
 </div>
 ${periodReady ? `
 <div class="tbp-row" style="margin:0 2px 9px;"><strong>${escapeHtml(period.label)}</strong><span class="tbp-muted">${goalsMonthView === 'previous' ? 'Final' : 'In progress'}</span></div>
-<div class="tbp-card" style="border-color:${requirementsMet >= 3 ? '#28a745' : '#d9534f'};"><div class="tbp-row" style="margin:0;"><strong>Requirements met</strong><strong class="${requirementsMet >= 3 ? 'tbp-win' : 'tbp-loss'}">${requirementsMet} / 5</strong></div><div class="tbp-muted" style="margin-top:5px;">At least 3 are required for this calendar month. Ranked Wars counts as one requirement and every completed war must reach ${warTarget.toFixed(1)}%. Active wars remain pending.</div></div>
+<div class="tbp-card" style="border-color:${requirementsMet >= 3 ? '#28a745' : '#d9534f'};"><div class="tbp-row" style="margin:0;"><strong>Requirements met</strong><strong class="${requirementsMet >= 3 ? 'tbp-win' : 'tbp-loss'}">${requirementsMet} / 5</strong></div><div class="tbp-muted" style="margin-top:5px;">At least 3 are required for this calendar month. Ranked Wars counts as one requirement when your combined hits across completed wars reach ${warTarget.toFixed(1)}% of your faction's combined hits. Active wars and unavailable reports remain pending.</div></div>
 ${goalRows.map(goal => {
 const value = Number(period.values?.[goal.key] || 0);
 const percent = goal.target > 0 ? Math.min(100, value / goal.target * 100) : 0;
@@ -4979,9 +4992,10 @@ ${xanaxAudit}
 </div>
 `;
 }).join('')}
-<div class="tbp-card" style="border-left:6px solid ${warsMet ? '#28a745' : '#4da3ff'};">
+<div class="tbp-card" style="border-left:6px solid ${warsMet ? '#28a745' : warAggregateFinal ? '#d9534f' : '#4da3ff'};">
 <div class="tbp-row" style="margin-top:0;"><strong>Ranked Wars % Hits</strong>${activeWars.length ? `<strong>${activeWars.length} in progress</strong>` : !completedWars.length ? '<strong>No wars found</strong>' : ''}</div>
-<div class="tbp-muted" style="margin-top:5px;">Target: ${warTarget.toFixed(1)}% of your faction's hits in each war completed this month.</div>
+${completedWars.length ? `<div class="tbp-row"><span>Combined completed hits</span><strong>${warAggregate.playerHits.toLocaleString()} / ${warAggregate.factionHits.toLocaleString()}</strong></div><div class="tbp-row"><span>Combined participation</span><strong class="${warsMet ? 'tbp-win' : warAggregateFinal ? 'tbp-loss' : ''}">${warAggregate.percent.toFixed(2)}% / ${warTarget.toFixed(1)}%</strong></div>` : ''}
+<div class="tbp-muted" style="margin-top:5px;">The monthly requirement uses the combined completed-war totals. Individual percentages below are for reference.</div>
 </div>
 ${rankedWarWarnings.length ? `<div class="tbp-card" style="border-left:6px solid #d69a32;"><strong style="color:#f2bd61;">${rankedWarWarnings.length} war report${rankedWarWarnings.length === 1 ? '' : 's'} unavailable</strong><div class="tbp-muted" style="margin-top:5px;">The remaining monthly goals still loaded. War IDs: ${rankedWarWarnings.map(war => escapeHtml(war.id)).join(', ')}.</div></div>` : ''}
 ${rankedWars.map(war => {
@@ -5000,7 +5014,7 @@ return `<div class="tbp-card" style="border-left:6px solid #d69a32;"><div class=
 }
 const met = Number(war.percent || 0) >= warTarget;
 const date = war.end || war.start ? new Date((war.end || war.start) * 1000).toLocaleDateString() : 'In progress';
-return `<div class="tbp-card" style="border-left:6px solid ${met ? '#28a745' : '#d9534f'};"><div class="tbp-row" style="margin-top:0;"><strong>vs ${escapeHtml(war.opponent)}</strong><span class="tbp-muted">${escapeHtml(date)}</span></div><div class="tbp-row"><span>Your hits / faction hits</span><strong>${war.playerHits} / ${war.factionHits}</strong></div><div class="tbp-row"><span>Participation</span><strong class="${met ? 'tbp-win' : 'tbp-loss'}">${Number(war.percent || 0).toFixed(2)}% / ${warTarget.toFixed(1)}%</strong></div></div>`;
+return `<div class="tbp-card" style="border-left:6px solid ${met ? '#28a745' : '#4da3ff'};"><div class="tbp-row" style="margin-top:0;"><strong>vs ${escapeHtml(war.opponent)}</strong><span class="tbp-muted">${escapeHtml(date)}</span></div><div class="tbp-row"><span>Your hits / faction hits</span><strong>${war.playerHits} / ${war.factionHits}</strong></div><div class="tbp-row"><span>War participation</span><strong class="${met ? 'tbp-win' : ''}">${Number(war.percent || 0).toFixed(2)}% / ${warTarget.toFixed(1)}%</strong></div></div>`;
 }).join('')}
 ${renderGoalsCalendar(period.dailyCalendar, 'xanax', 'Xanax', 3, period.calendarError, period.values?.xanax)}
 ${renderGoalsCalendar(period.dailyCalendar, 'refills', 'Energy Refill', 1, period.calendarError, period.values?.refills)}

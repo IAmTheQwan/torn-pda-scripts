@@ -46,6 +46,11 @@ assert(source.includes("renderGoalsCalendar(period.dailyCalendar, 'refills', 'En
 assert(source.includes('Torn logs are missing one or more events.'));
 assert(!source.includes('calculateGoalsDailyCalendar'));
 assert(!source.includes("completedWars.filter(war => Number(war.percent || 0) >= warTarget).length"));
+assert(!source.includes('completedWars.every('));
+assert(source.includes('calculateRankedWarAggregate(completedWars)'));
+assert(source.includes('Combined completed hits'));
+assert(source.includes('Combined participation'));
+assert(source.includes('combined hits across completed wars'));
 assert(source.includes("requestGoalsPath('user/personalstats?cat=popular')"));
 assert(source.includes("requestGoalsPath('user/personalstats?cat=battle_stats')"));
 assert(source.includes('popular?.drugs?.xanax'));
@@ -98,6 +103,13 @@ assert.deepStrictEqual(
 
 assert.strictEqual(context.calculateRankedWarPercent(5, 100), 5);
 assert.strictEqual(context.calculateRankedWarPercent(1, 0), 0);
+assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(context.calculateRankedWarAggregate([
+        { playerHits: 1, factionHits: 100 },
+        { playerHits: 0, factionHits: 100 }
+    ]))),
+    { playerHits: 1, factionHits: 200, percent: 0.5 }
+);
 
 const pace = context.calculateMonthlyGoalPace(18, 72, '2026-11', true, 3, new Date('2026-11-09T12:00:00Z'));
 assert.strictEqual(pace.daysInMonth, 30);
