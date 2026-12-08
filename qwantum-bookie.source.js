@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.18
+// @version      1.24.19
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -116,7 +116,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.18';
+    const SCRIPT_VERSION = '1.24.19';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -5932,19 +5932,50 @@ ${safeJson(log.raw)}
         const remainingBalance = Math.max(0, Number(loan.originalBalance || 0) - totalPaid);
         if (loan.paymentMode === 'bookie-net') {
             const paidPeriods = new Set(payments.filter(payment => payment.type === 'weekly').map(payment => `${payment.startDate}|${payment.endDate}`));
+            const skippedPeriods = new Set(Array.isArray(loan.skippedPeriods) ? loan.skippedPeriods : []);
             const periods = getBookieLoanPeriods(loan);
             const paidThroughDate = String(loan.paidThroughDate || '');
             const duePeriod = periods.find(period => period.closed
                 && period.calculatedPayment > 0
                 && (!paidThroughDate || period.dueDate > paidThroughDate)
+                && !skippedPeriods.has(`${period.startDate}|${period.endDate}`)
                 && !paidPeriods.has(`${period.startDate}|${period.endDate}`)) || null;
             const currentPeriod = [...periods].reverse().find(period => !period.closed) || null;
-            return { loan, payments, totalPaid, remainingBalance, paidThroughDate, duePeriod, currentPeriod, paymentDue: duePeriod ? Math.min(duePeriod.calculatedPayment, remainingBalance) : 0 };
+            return { loan, payments, totalPaid, remainingBalance, paidThroughDate, duePeriod, currentPeriod, periods, paidPeriods, skippedPeriods, paymentDue: duePeriod ? Math.min(duePeriod.calculatedPayment, remainingBalance) : 0 };
         }
         const nextDueDate = loan.nextDueDate || nextSundayAfter(loan.startDate || localDateKey(new Date()));
         const isDue = remainingBalance > 0 && localDateKey(new Date()) >= nextDueDate;
         const paymentDue = loan.paymentMode === 'fixed' ? Math.min(Number(loan.regularAmount || 0), remainingBalance) : 0;
         return { loan, payments, totalPaid, remainingBalance, nextDueDate, isDue, paymentDue };
+    }
+
+    function renderLoanWeekReview(state) {
+        if (!state?.periods) return '';
+        return `<details class="tbp-card" open><summary style="font-weight:bold; cursor:pointer;">Weekly payment review</summary><div class="tbp-muted" style="margin-top:7px;">50% of each positive week. Loss weeks owe $0. Skip any unpaid week permanently; it will never be carried forward. Skipping does not change your loan balance.</div>${[...state.periods].reverse().filter(period => period.closed && (!state.paidThroughDate || period.dueDate > state.paidThroughDate)).map(period => {
+            const key = `${period.startDate}|${period.endDate}`;
+            const paid = state.paidPeriods.has(key);
+            const skipped = state.skippedPeriods.has(key);
+            const zero = period.calculatedPayment <= 0;
+            const status = paid ? 'Recorded' : skipped ? 'Skipped - $0 owed' : zero ? '$0 owed' : 'Unpaid';
+            return `<div style="border-top:1px solid #3a3a3a; margin-top:9px; padding-top:7px;"><div class="tbp-row"><span>${displayDateKey(period.startDate)}–${displayDateKey(period.endDate)}</span><strong>${paid || skipped || zero ? status : money(period.calculatedPayment)}</strong></div><div class="tbp-row"><span class="tbp-muted">Weekly net</span><span class="${period.weeklyNet >= 0 ? 'tbp-win' : 'tbp-loss'}">${money(period.weeklyNet)}</span></div>${!paid && !skipped && !zero && state.remainingBalance > 0 ? `<button class="tbp-btn" data-loan-skip-period="${escapeHtml(key)}" style="width:100%; margin-top:5px;">Skip this week · no payment owed</button>` : ''}</div>`;
+        }).join('')}</details>`;
+    }
+
+    async function skipLoanWeek(loan, key) {
+        const state = getLoanState(loan);
+        const period = state?.periods?.find(item => `${item.startDate}|${item.endDate}` === key);
+        if (!period?.closed || state.paidPeriods.has(key) || state.skippedPeriods.has(key) || period.calculatedPayment <= 0) return;
+        if (!confirm(`Permanently skip ${displayDateKey(period.startDate)}–${displayDateKey(period.endDate)} for ${loan.name}? No payment will be recorded, no balance deducted, and this week's amount will not be carried forward.`)) return;
+        const previous = JSON.parse(JSON.stringify(indexedLoanLedger));
+        loan.skippedPeriods = [...state.skippedPeriods, key];
+        try {
+            await storeIndexedLoanLedger(indexedLoanLedger);
+            lastLoadStatus = 'Week skipped permanently. No payment recorded or carried forward.';
+        } catch (error) {
+            indexedLoanLedger = previous;
+            alert(`Could not save skipped week: ${String(error?.message || error)}`);
+        }
+        render();
     }
 
     function loanDueCount() {
@@ -6082,6 +6113,7 @@ ${safeJson(log.raw)}
                     ` : ''}
                 </div>
 
+                ${renderLoanWeekReview(state)}
                 ${state.remainingBalance > 0 ? `
                     <details class="tbp-card">
                         <summary style="font-weight:bold; cursor:pointer;">Extra payment</summary>
@@ -6447,6 +6479,15 @@ ${safeJson(log.raw)}
                 render();
             };
         }
+
+        document.querySelectorAll('[data-loan-skip-period]').forEach(button => {
+            button.onclick = async () => {
+                if (button.disabled) return;
+                button.disabled = true;
+                try { await skipLoanWeek(selectedLoan(), String(button.dataset.loanSkipPeriod || '')); }
+                finally { button.disabled = false; }
+            };
+        });
 
         const markLoanCaughtUpBtn = document.getElementById('tbp-mark-loan-caught-up');
         if (markLoanCaughtUpBtn) markLoanCaughtUpBtn.onclick = async () => {
