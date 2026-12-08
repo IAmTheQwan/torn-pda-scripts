@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.21
+// @version      1.24.22
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -116,7 +116,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.21';
+    const SCRIPT_VERSION = '1.24.22';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -8193,16 +8193,11 @@ document.addEventListener('click', async e => {
         return NaN;
     }
 
-    function stockCashMountAnchor(scope) {
-        let anchor = scope;
-        for (let depth = 0; anchor.parentElement && depth < 8; depth++) {
-            const parent = anchor.parentElement;
-            const text = parent.textContent || '';
-            if (parent === document.body || /Current\s*\$/i.test(text)
-                || (text.match(/How many shares would you like to sell/gi) || []).length !== 1) break;
-            anchor = parent;
-        }
-        return anchor;
+    let stockCashWindow = null;
+    let stockCashSellInput = null;
+
+    function stockCashWindowIsAttached(input, window) {
+        return Boolean(input?.isConnected && window?.isConnected);
     }
 
     function installStockCashFields() {
@@ -8211,13 +8206,18 @@ document.addEventListener('click', async e => {
             /^How many shares would you like to sell\?$/i.test(element.textContent.trim())
             && ![...element.children].some(child => /How many shares would you like to sell/i.test(child.textContent))
             && element.getClientRects().length > 0);
-        prompts.forEach(prompt => {
+        if (stockCashWindow && !stockCashSellInput?.isConnected) {
+            stockCashWindow.remove();
+            stockCashWindow = null;
+            stockCashSellInput = null;
+        }
+        prompts.slice(-1).forEach(prompt => {
             const controls = findStockSellControls(prompt);
-            if (!controls || controls.input.dataset.tbpCashAttached === '1') return;
-            controls.input.dataset.tbpCashAttached = '1';
+            if (!controls || (stockCashSellInput === controls.input && stockCashWindowIsAttached(controls.input, stockCashWindow))) return;
+            stockCashWindow?.remove();
             const box = document.createElement('div');
             box.className = 'tbp-stock-cash';
-            box.style.cssText = 'display:block!important; position:relative!important; float:none!important; height:auto!important; box-sizing:border-box; width:calc(100% - 10px); padding:10px; margin:10px 5px; border:1px solid #4285a5; border-radius:5px; background:#202b30; color:#eee; font-size:12px; clear:both; overflow:hidden;';
+            box.style.cssText = 'display:block!important; position:fixed!important; z-index:1000001!important; top:24vh; right:12px; float:none!important; height:auto!important; box-sizing:border-box; width:calc(100vw - 24px); max-width:420px; max-height:65vh; padding:12px; margin:0; border:1px solid #4285a5; border-radius:7px; background:#202b30; color:#eee; font:12px Arial,sans-serif; clear:both; overflow:auto; box-shadow:0 5px 24px #000a;';
             box.innerHTML = '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;"><strong>Cash withdrawal calculator</strong><button type="button" data-cash-close aria-label="Close cash calculator" style="background:transparent; border:0; color:white; font-size:22px; padding:4px 10px;">×</button></div><div data-cash-body><label style="display:block; margin:6px 0;">Cash to receive (after 0.1% fee)</label><input class="tbp-stock-cash-input" type="text" inputmode="decimal" placeholder="10,000,000" style="box-sizing:border-box; width:100%; padding:9px; color:#fff; background:#161616; border:1px solid #777; border-radius:4px;"><div class="tbp-stock-cash-preview" style="display:block; position:static; margin:7px 0; line-height:1.5; white-space:normal;">Enter cash, then use the calculated shares. You still sell manually.</div><button type="button" data-cash-apply style="display:block; width:100%; padding:10px; border:0; border-radius:4px; background:#287db2; color:white;">Use this share amount</button><button type="button" data-cash-all style="display:block; width:100%; margin-top:7px; padding:10px; border:1px solid #888; border-radius:4px; background:#343c42; color:white;">Withdraw all · fill shares only</button></div>';
             const cashInput = box.querySelector('input');
             const preview = box.querySelector('.tbp-stock-cash-preview');
@@ -8281,9 +8281,11 @@ document.addEventListener('click', async e => {
                 close.textContent = body.hidden ? '+' : '×';
                 close.setAttribute('aria-label', body.hidden ? 'Open cash calculator' : 'Close cash calculator');
             });
-            // Outside Torn's fixed-height buy/sell layout so this adds real height
-            // rather than overflowing into the transaction-history table.
-            stockCashMountAnchor(controls.scope).insertAdjacentElement('afterend', box);
+            // Own body-level window: Torn's fixed-height stock containers and
+            // React subtree replacements cannot clip or silently remove it.
+            document.body.appendChild(box);
+            stockCashWindow = box;
+            stockCashSellInput = controls.input;
         });
     }
 
