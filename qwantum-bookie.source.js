@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.19
+// @version      1.24.20
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -116,7 +116,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.19';
+    const SCRIPT_VERSION = '1.24.20';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -8132,6 +8132,107 @@ document.addEventListener('click', async e => {
         syncTrainingAssistant();
     }, 1000);
 
+    function calculateStockCashSale(cash, price) {
+        const targetCents = Math.ceil(Number(cash) * 100);
+        const priceCents = Math.round(Number(price) * 100);
+        if (!Number.isSafeInteger(targetCents) || !Number.isSafeInteger(priceCents) || targetCents <= 0 || priceCents <= 0) return null;
+        // Integer arithmetic avoids rounding below the requested net cash.
+        const numerator = BigInt(targetCents) * 1000n;
+        const denominator = BigInt(priceCents) * 999n;
+        const shares = Number((numerator + denominator - 1n) / denominator);
+        if (!Number.isSafeInteger(shares)) return null;
+        const gross = shares * priceCents / 100;
+        return { shares, gross, net: gross * 0.999, fee: gross * 0.001 };
+    }
+
+    function stockCashNumber(value) {
+        const text = String(value || '').replace(/[$,\s]/g, '');
+        return /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(text) ? Number(text) : NaN;
+    }
+
+    function findStockSellControls(prompt) {
+        let scope = prompt.parentElement;
+        for (let depth = 0; scope && depth < 7; depth++, scope = scope.parentElement) {
+            const buttons = [...scope.querySelectorAll('button, input[type="submit"], a')].filter(element => /^sell$/i.test((element.textContent || element.value || '').trim()));
+            const fields = [...scope.querySelectorAll('input')].filter(element => !element.closest('.tbp-stock-cash') && !/^(hidden|button|submit|checkbox|radio)$/i.test(element.type));
+            if (buttons.length === 1 && fields.length === 1) return { scope, input: fields[0] };
+            if (buttons.length > 1) return null;
+        }
+        return null;
+    }
+
+    function readStockCashPrice(scope) {
+        for (let depth = 0; scope && depth < 9; depth++, scope = scope.parentElement) {
+            const text = scope.textContent || '';
+            if ((text.match(/How many shares would you like to sell/gi) || []).length > 1) break;
+            // Torn's purchase-history table labels the current per-share price.
+            const match = text.match(/\bCurrent\s*\$\s*([\d,]+\.\d{2})/i);
+            if (match) return stockCashNumber(match[1]);
+        }
+        return NaN;
+    }
+
+    function installStockCashFields() {
+        if (document.visibilityState !== 'visible' || !/stock/i.test(location.pathname + location.search + location.hash)) return;
+        const prompts = [...document.querySelectorAll('p, div, span, h4, h5')].filter(element =>
+            /^How many shares would you like to sell\?$/i.test(element.textContent.trim())
+            && ![...element.children].some(child => /How many shares would you like to sell/i.test(child.textContent))
+            && element.getClientRects().length > 0);
+        prompts.forEach(prompt => {
+            const controls = findStockSellControls(prompt);
+            if (!controls || controls.scope.querySelector('.tbp-stock-cash')) return;
+            const box = document.createElement('div');
+            box.className = 'tbp-stock-cash';
+            box.style.cssText = 'padding:10px; margin:8px 5px; border:1px solid #4285a5; border-radius:5px; background:#202b30; color:#eee; font-size:12px; clear:both;';
+            box.innerHTML = '<label style="display:block; margin-bottom:5px;">Cash to receive (after 0.1% fee)</label><input class="tbp-stock-cash-input" type="text" inputmode="decimal" placeholder="Cash amount, e.g. 10000000" style="box-sizing:border-box; width:100%; padding:9px; color:#fff; background:#161616; border:1px solid #777; border-radius:4px;"><div class="tbp-stock-cash-preview" style="margin:7px 0; line-height:1.5;">Enter cash, then use the calculated shares. You still sell manually.</div><button type="button" style="width:100%; padding:9px; border:0; border-radius:4px; background:#287db2; color:white;">Use this share amount</button>';
+            const cashInput = box.querySelector('input');
+            const preview = box.querySelector('.tbp-stock-cash-preview');
+            const apply = box.querySelector('button');
+            const quote = () => calculateStockCashSale(stockCashNumber(cashInput.value), readStockCashPrice(controls.scope));
+            cashInput.addEventListener('input', () => {
+                const result = quote();
+                preview.textContent = result ? `${result.shares.toLocaleString()} shares · estimated cash ${money(result.net)} · fee ${money(result.fee)}. Live price may change; selling can affect benefits.` : 'Enter a valid cash amount. The current share price must be visible in the expanded stock table.';
+            });
+            apply.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                const result = quote();
+                if (!result || !controls.input.isConnected || document.visibilityState !== 'visible') {
+                    preview.textContent = 'Could not read a valid cash amount and current price. Expand the stock details and try again.';
+                    return;
+                }
+                const max = Number(controls.input.getAttribute('max'));
+                if (max > 0 && result.shares > max) {
+                    preview.textContent = `That cash amount needs ${result.shares.toLocaleString()} shares, above the available ${max.toLocaleString()}. No quantity changed.`;
+                    return;
+                }
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                if (setter) setter.call(controls.input, String(result.shares));
+                else controls.input.value = String(result.shares);
+                controls.input.dispatchEvent(new Event('input', { bubbles: true }));
+                controls.input.dispatchEvent(new Event('change', { bubbles: true }));
+                preview.textContent = `Filled ${result.shares.toLocaleString()} shares · estimated cash ${money(result.net)} after fee. Review Torn's amount and benefits warning, then sell manually.`;
+            });
+            controls.scope.appendChild(box);
+        });
+    }
+
+    function startStockCashAssistant() {
+        if (!/stock/i.test(location.pathname + location.search + location.hash)) return;
+        let scheduled = false;
+        const schedule = () => {
+            if (scheduled) return;
+            scheduled = true;
+            setTimeout(() => { scheduled = false; installStockCashFields(); }, 250);
+        };
+        new MutationObserver(mutations => {
+            if (mutations.some(mutation => !mutation.target.parentElement?.closest('.tbp-stock-cash') && !mutation.target.closest?.('.tbp-stock-cash'))) schedule();
+        }).observe(document.body, { childList: true, subtree: true });
+        window.addEventListener('hashchange', schedule);
+        document.addEventListener('visibilitychange', schedule);
+        schedule();
+    }
+
     let panelStarted = false;
 
     function startBookiePanel() {
@@ -8143,6 +8244,7 @@ document.addEventListener('click', async e => {
         try {
             render();
             hydrateFromCache();
+            startStockCashAssistant();
             scheduleMyBetsSnapshotCapture();
             startVisibleFootballResultCapture();
             startFootballDisplayClock();
