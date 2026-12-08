@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.22
+// @version      1.24.23
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -109,7 +109,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.22';
+const SCRIPT_VERSION = '1.24.23';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -7517,8 +7517,29 @@ return null;
 }
 function readStockCashPrice(scope) {
 for (let depth = 0; scope && depth < 9; depth++, scope = scope.parentElement) {
-const text = scope.textContent || '';
-if ((text.match(/How many shares would you like to sell/gi) || []).length > 1) break;
+const text = (scope.innerText || scope.textContent || '').replace(/[\u200b-\u200f\ufeff]/g, '');
+// Read the labelled table row rather than assuming the label and
+// its cells are contiguous in the entire stock container's text.
+if (typeof scope.querySelectorAll === 'function') {
+const labels = [...scope.querySelectorAll('th, td, div, span, strong, b, dt')].filter(element =>
+/^Current$/i.test(element.textContent.trim()) && element.children.length === 0);
+const prices = new Set();
+labels.forEach(label => {
+let row = label.closest('tr, [role="row"]') || label.parentElement;
+for (let level = 0; row && level < 3; level++, row = row.parentElement) {
+const rowText = (row.innerText || row.textContent || '').replace(/[\u200b-\u200f\ufeff]/g, '');
+const currentText = rowText.split(/Current/i)[1] || '';
+const amounts = currentText.split(/Change|Profit|Sell|Merge/i)[0].match(/\$\s*[\d,]+\.\d{2}/g) || [];
+if (amounts.length) {
+amounts.forEach(amount => prices.add(stockCashNumber(amount)));
+break;
+}
+}
+});
+if (prices.size === 1) return [...prices][0];
+if (prices.size > 1) return NaN;
+}
+if ((text.match(/How many shares would you like to sell/gi) || []).length > 1) continue;
 // Torn's purchase-history table labels the current per-share price.
 // Table cells concatenate without spaces: "...663.64Current$661.04".
 const match = text.match(/Current\s*\$\s*([\d,]+\.\d{2})/i);
@@ -7565,7 +7586,17 @@ box.innerHTML = '<div style="display:flex; align-items:center; justify-content:s
 const cashInput = box.querySelector('input');
 const preview = box.querySelector('.tbp-stock-cash-preview');
 const apply = box.querySelector('[data-cash-apply]');
-const quote = () => calculateStockCashSale(stockCashNumber(cashInput.value), readStockCashPrice(controls.scope));
+const priceFallback = document.createElement('details');
+priceFallback.style.cssText = 'margin:8px 0; line-height:1.5;';
+priceFallback.innerHTML = '<summary>Share price (if automatic reading fails)</summary><label style="display:block; margin:5px 0;">Current price shown by Torn, per share</label><input type="text" inputmode="decimal" placeholder="e.g. 658.55" style="box-sizing:border-box; width:100%; padding:9px; color:white; background:#161616; border:1px solid #777; border-radius:4px;">';
+preview.insertAdjacentElement('beforebegin', priceFallback);
+const priceInput = priceFallback.querySelector('input');
+const currentPrice = () => {
+const automatic = readStockCashPrice(controls.input.closest('form') || controls.input.parentElement);
+return Number.isFinite(automatic) && automatic > 0 ? automatic : stockCashNumber(priceInput.value);
+};
+const quote = () => calculateStockCashSale(stockCashNumber(cashInput.value), currentPrice());
+priceInput.addEventListener('input', () => cashInput.dispatchEvent(new Event('input', { bubbles: true })));
 cashInput.addEventListener('input', () => {
 const caret = cashInput.selectionStart;
 const digitOffset = cashInput.value.slice(0, caret ?? cashInput.value.length).replace(/,/g, '').length;
@@ -7577,14 +7608,16 @@ position++;
 }
 cashInput.setSelectionRange(position, position);
 const result = quote();
-preview.textContent = result ? `${result.shares.toLocaleString()} shares · estimated cash ${money(result.net)} · fee ${money(result.fee)}. Live price may change; selling can affect benefits.` : 'Enter a valid cash amount. The current share price must be visible in the expanded stock table.';
+preview.textContent = result ? `${result.shares.toLocaleString()} shares at $${currentPrice().toFixed(2)} · estimated cash ${money(result.net)} · fee ${money(result.fee)}. Live price may change; selling can affect benefits.` : 'Could not read the share price automatically. Open Share price below and enter Torn\'s Current price. Then use this share amount.';
+if (!result && stockCashNumber(cashInput.value) > 0) priceFallback.open = true;
 });
 apply.addEventListener('click', event => {
 event.preventDefault();
 event.stopPropagation();
 const result = quote();
 if (!result || !controls.input.isConnected || document.visibilityState !== 'visible') {
-preview.textContent = 'Could not read a valid cash amount and current price. Expand the stock details and try again.';
+preview.textContent = 'Enter the cash amount and Torn\'s Current share price in the Share price field, then try again.';
+priceFallback.open = true;
 return;
 }
 const max = readStockOwnedShares(controls);
@@ -7612,7 +7645,7 @@ if (setter) setter.call(controls.input, String(shares));
 else controls.input.value = String(shares);
 controls.input.dispatchEvent(new Event('input', { bubbles: true }));
 controls.input.dispatchEvent(new Event('change', { bubbles: true }));
-const price = readStockCashPrice(controls.scope);
+const price = currentPrice();
 preview.textContent = `Filled all ${shares.toLocaleString()} owned shares${Number.isFinite(price) ? ` · estimated cash ${money(shares * price * 0.999)} after fee` : ''}. Review benefit losses and press Torn's Sell manually.`;
 });
 const close = box.querySelector('[data-cash-close]');

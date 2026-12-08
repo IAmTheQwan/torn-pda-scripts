@@ -38,6 +38,12 @@ assert(!source.includes('tbpCashAttached'), 'A stale DOM marker must not prevent
 assert(source.includes('document.body.appendChild(box)'), 'Mount outside Torn stock layout');
 assert(Number.isNaN(context.readStockCashPrice(scope('Bought $663.64'))));
 assert(Number.isNaN(context.readStockCashPrice(scope('How many shares would you like to sell How many shares would you like to sell Current $1.00'))));
+const tableRow = { innerText: 'Current\n$658.55\n$658.55\n$658.55', parentElement: null };
+const label = { textContent: 'Current', children: [], closest: () => tableRow };
+const splitTable = { textContent: 'How many shares would you like to sell?How many shares would you like to sell?', querySelectorAll: () => [label], parentElement: null };
+assert.equal(context.readStockCashPrice(splitTable), 658.55, 'PDA table rows must work even when duplicated responsive controls exist');
+tableRow.innerText = 'Current\n$658.55\n$700.00';
+assert(Number.isNaN(context.readStockCashPrice(splitTable)), 'Conflicting current prices must not be guessed');
 const stockCode = source.slice(start, source.indexOf('    let panelStarted', start));
 assert(!stockCode.includes('.click()'), 'Never click Sell automatically');
 assert(!stockCode.includes('fetch('), 'No extra Torn requests');
