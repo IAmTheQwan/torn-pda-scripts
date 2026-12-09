@@ -35,3 +35,35 @@ assert.equal(context.findFootballItemForHref('#/football/123', 'LASK U19 v Fener
 assert(source.includes('ul.pop-game.tbp-bookmark-host { position:relative!important; }'));
 assert(source.includes("gameBar.classList.add('tbp-bookmark-host')"));
 console.log('Bookmark row identity and positioning checks passed.');
+
+// Exercise the actual tap handler, not just its lookup helper. Expanded mobile
+// headers can have no usable navigation link; tapping Save must still persist.
+let saved = { version: 1, games: {} };
+const savedClasses = new Set();
+const toggle = {
+    dataset: { gameId: '123', sport: 'football', href: '#/football/123', matchType: 'home-green', matchTitle: 'LASK U19 v Fenerbahce U19', startTimestamp: '0' },
+    closest: () => ({ classList: { toggle() {} } }),
+    classList: { toggle(name, enabled) { enabled ? savedClasses.add(name) : savedClasses.delete(name); } },
+    setAttribute() {},
+    remove() { throw new Error('Save tap must never remove its own button'); }
+};
+Object.assign(context, {
+    loadFootballBookmarks: () => saved,
+    saveFootballBookmarks: value => { saved = value; },
+    getReviewFixtureKey: (sport, id) => `${sport}:${id}`,
+    getReviewSport: () => 'football',
+    updateFootballBookmarkCount() {},
+    setFootballBookmarkToggleState: (button, enabled) => {
+        button.textContent = enabled ? 'SAVED' : 'SAVE';
+    }
+});
+const tapStart = source.indexOf('    function toggleFootballBookmark');
+const tapEnd = source.indexOf('    function restoreFootballBookmarks', tapStart);
+vm.runInContext(source.slice(tapStart, tapEnd), context);
+context.toggleFootballBookmark(toggle);
+assert(saved.games['football:123'], 'Save must persist the reviewed fixture');
+assert.equal(toggle.textContent, 'SAVED');
+context.toggleFootballBookmark(toggle);
+assert(!saved.games['football:123'], 'Second tap removes the bookmark, not the control');
+assert.equal(toggle.textContent, 'SAVE');
+console.log('Actual mobile Save/Unsave tap regression passed.');

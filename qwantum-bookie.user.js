@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.27
+// @version      1.24.28
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -109,7 +109,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.27';
+const SCRIPT_VERSION = '1.24.28';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -1867,12 +1867,9 @@ setFootballBookmarkToggleState(toggle, saved);
 function toggleFootballBookmark(toggle) {
 const gameId = String(toggle?.dataset.gameId || '');
 if (!gameId) return;
-const item = toggle.closest('li.c-pointer');
-if (!bookmarkRowMatches(item, toggle.dataset.href, toggle.dataset.matchTitle)) {
-toggle.remove();
-scheduleFootballBookmarkRestore();
-return;
-}
+// The reviewed fixture identity is already attached to this control.
+// Torn changes header markup while expanded; never discard a user's
+// explicit Save tap because a second DOM lookup cannot confirm it.
 const bookmarks = loadFootballBookmarks();
 const sport = toggle.dataset.sport || getReviewSport(toggle.dataset.href) || 'football';
 const bookmarkKey = getReviewFixtureKey(sport, gameId);
@@ -1901,15 +1898,6 @@ updateFootballBookmarkCount(Object.keys(bookmarks.games || {}).length);
 function restoreFootballBookmarks() {
 if (document.visibilityState !== 'visible' || !isReviewableBookiePage()) return;
 const bookmarks = loadFootballBookmarks();
-// Torn can recycle list nodes. Never leave a saved badge on a node
-// whose own fixture link no longer matches that badge's stored identity.
-document.querySelectorAll('.tbp-football-bookmark-toggle').forEach(toggle => {
-const item = toggle.closest('li.c-pointer');
-if (!bookmarkRowMatches(item, toggle.dataset.href, toggle.dataset.matchTitle)) {
-item?.classList.remove('tbp-football-bookmarked');
-toggle.remove();
-}
-});
 Object.values(bookmarks.games || {}).forEach(bookmark => {
 const item = findFootballItemForHref(bookmark.href || `#/${bookmark.sport || 'football'}/${bookmark.gameId}`, bookmark.matchTitle);
 if (!item || !bookmark.matchType) return;
