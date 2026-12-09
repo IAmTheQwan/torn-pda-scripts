@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.26
+// @version      1.24.27
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -116,7 +116,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.26';
+    const SCRIPT_VERSION = '1.24.27';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -2074,8 +2074,7 @@
         const gameId = String(toggle?.dataset.gameId || '');
         if (!gameId) return;
         const item = toggle.closest('li.c-pointer');
-        const ownLink = item?.querySelector('a[href*="#/football/"], a[href*="#/hockey/"]');
-        if (!ownLink || normalizeReviewHref(ownLink.getAttribute('href')) !== normalizeReviewHref(toggle.dataset.href)) {
+        if (!bookmarkRowMatches(item, toggle.dataset.href, toggle.dataset.matchTitle)) {
             toggle.remove();
             scheduleFootballBookmarkRestore();
             return;
@@ -2113,14 +2112,13 @@
         // whose own fixture link no longer matches that badge's stored identity.
         document.querySelectorAll('.tbp-football-bookmark-toggle').forEach(toggle => {
             const item = toggle.closest('li.c-pointer');
-            const link = item?.querySelector('a[href*="#/football/"], a[href*="#/hockey/"]');
-            if (!link || normalizeReviewHref(link.getAttribute('href')) !== normalizeReviewHref(toggle.dataset.href)) {
+            if (!bookmarkRowMatches(item, toggle.dataset.href, toggle.dataset.matchTitle)) {
                 item?.classList.remove('tbp-football-bookmarked');
                 toggle.remove();
             }
         });
         Object.values(bookmarks.games || {}).forEach(bookmark => {
-            const item = findFootballItemForHref(bookmark.href || `#/${bookmark.sport || 'football'}/${bookmark.gameId}`);
+            const item = findFootballItemForHref(bookmark.href || `#/${bookmark.sport || 'football'}/${bookmark.gameId}`, bookmark.matchTitle);
             if (!item || !bookmark.matchType) return;
             const matchElement = item.querySelector('.matchName p, .pop-game .name p');
             if (!matchElement) return;
@@ -2888,12 +2886,35 @@
         return String(href || '').match(/#\/(football|hockey)\/(\d+)(?:$|[/?&])/i)?.[0]?.replace(/[/?&]$/, '').toLowerCase() || '';
     }
 
-    function findFootballItemForHref(href) {
+    function bookmarkRowMatches(item, href, title = '') {
+        if (!item) return false;
+        const link = item.querySelector('a[href*="#/football/"], a[href*="#/hockey/"]');
+        if (link && normalizeReviewHref(link.getAttribute('href')) === normalizeReviewHref(href)) return true;
+        // Expanded rows may lose/change their navigation link. Their native
+        // fixture title remains available, so validate that instead of deleting
+        // a valid Save control merely because the link is absent.
+        const label = item.querySelector('.matchName p, .pop-game .name p');
+        if (!label || !title) return false;
+        const clean = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const copy = label.cloneNode(true);
+        copy.querySelectorAll('.tbp-football-badge, .tbp-football-bookmark-toggle').forEach(node => node.remove());
+        return clean(label.title || copy.textContent) === clean(title);
+    }
+
+    function findFootballItemForHref(href, title = '') {
         const expected = normalizeReviewHref(href);
         if (!expected) return null;
         const link = Array.from(document.querySelectorAll('a[href*="#/football/"], a[href*="#/hockey/"]'))
             .find(candidate => normalizeReviewHref(candidate.getAttribute('href')) === expected);
-        return link?.closest('li.c-pointer') || null;
+        if (link) return link.closest('li.c-pointer');
+        if (title) {
+            const matches = [...document.querySelectorAll('li.c-pointer')].filter(item => bookmarkRowMatches(item, href, title));
+            if (matches.length === 1) return matches[0];
+        }
+        // Review/capture callers without a saved title still need Torn's active
+        // item while the route points to this game and its link is transitioning.
+        if (!title && normalizeReviewHref(location.hash) === expected) return document.querySelector('li.c-pointer.active');
+        return null;
     }
 
     function getFootballGameId(item, href = '') {
