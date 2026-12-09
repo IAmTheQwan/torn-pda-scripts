@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.24
+// @version      1.24.25
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -116,7 +116,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.24';
+    const SCRIPT_VERSION = '1.24.25';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -336,9 +336,10 @@
         .tbp-football-market-math-guaranteed { background:#087e8b; box-shadow:0 0 6px rgba(110,247,255,.7); }
         .tbp-football-market-math-anomaly { background:#70439b; }
         .tbp-football-market-math-danger { background:#a52b2b; }
-        .tbp-odds-delta { display:inline-block; margin-left:5px; padding:1px 4px; border-radius:3px; color:#fff; font-size:10px; font-weight:bold; }
+        .tbp-odds-delta { display:inline-block!important; position:static!important; float:none!important; width:auto!important; height:auto!important; min-width:0!important; min-height:0!important; margin:0 0 0 6px!important; padding:2px 5px!important; border-radius:3px; color:#fff!important; font-size:10px!important; font-weight:bold; line-height:1.3!important; white-space:nowrap!important; text-indent:0!important; vertical-align:middle; pointer-events:none; }
         .tbp-odds-delta-up { background:#28a745; }
         .tbp-odds-delta-down { background:#d9534f; }
+        .tbp-odds-delta::after { content:attr(data-delta-text); }
         .tbp-odds-change-strip { display:none; padding:6px 10px; background:#172633; border-bottom:1px solid #3b82a8; color:#d9effb; font-size:10px; line-height:1.35; }
         .tbp-odds-change-strip.visible { display:block; }
         .tbp-capture-btn { padding:3px 8px; min-width:auto; font-size:10px; }
@@ -4187,14 +4188,15 @@
         });
 
         rows.forEach(({ row, marketName }) => {
+            // Keep our display text out of both selection keys and odds parsing
+            // when the same row is observed more than once.
+            row.querySelectorAll('.tbp-odds-delta').forEach(badge => badge.remove());
             const selection = String(row.querySelector('.bet-cell.result')?.textContent || '')
                 .replace(/\s+/g, ' ')
                 .trim();
             const oddsCell = row.querySelector('.bet-cell.odds.decimal');
             const odds = parseDecimalMultiplier(oddsCell?.textContent);
             if (!selection || !odds) return;
-
-            oddsCell.querySelector('.tbp-odds-delta')?.remove();
 
             const selectionKey = reviewSport === 'hockey'
                 ? `${marketName.toLowerCase()}|${selection.toLowerCase()}`
@@ -4221,9 +4223,14 @@
                 const badge = document.createElement('span');
                 const isUp = delta > 0;
                 badge.className = `tbp-odds-delta ${isUp ? 'tbp-odds-delta-up' : 'tbp-odds-delta-down'}`;
-                badge.textContent = `${isUp ? '+' : '−'}${Math.abs(delta).toFixed(2)}`;
+                // Generated display text does not pollute native textContent
+                // used by fixture capture and market calculations elsewhere.
+                badge.dataset.deltaText = `${isUp ? '+' : '−'}${Math.abs(delta).toFixed(2)}`;
+                badge.setAttribute('aria-label', `Odds change ${badge.dataset.deltaText}`);
                 badge.title = `Previous x${Number(previous.odds).toFixed(2)} at ${new Date(previous.observedAt).toLocaleString()}; viewed now at ${new Date(observedAt).toLocaleString()}.`;
-                oddsCell.appendChild(badge);
+                // Mobile moves the betting controls below the odds cells. Put
+                // movement next to the team name, never behind the Bet button.
+                row.querySelector('.bet-cell.result').appendChild(badge);
                 visibleChanges.push({ selection, market: marketName, delta, odds, previousOdds: Number(previous.odds || 0) });
             }
         });

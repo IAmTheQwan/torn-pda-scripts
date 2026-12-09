@@ -1,0 +1,11 @@
+const assert = require('assert');
+const fs = require('fs');
+const source = fs.readFileSync('qwantum-bookie.source.js', 'utf8');
+const start = source.indexOf('    function recordFootballOddsForItem');
+const end = source.indexOf('    function ', start + 20);
+const recording = source.slice(start, end);
+assert(recording.includes("row.querySelector('.bet-cell.result').appendChild(badge)"));
+assert(!recording.includes('oddsCell.appendChild(badge)'));
+assert(recording.indexOf("row.querySelectorAll('.tbp-odds-delta')") < recording.indexOf('const selection ='), 'Remove prior badge before parsing team names');
+assert(source.includes('position:static!important; float:none!important; width:auto!important; height:auto!important;'));
+console.log('Odds badge mobile layout checks passed.');
