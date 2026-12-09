@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.28
+// @version      1.24.29
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -109,7 +109,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.28';
+const SCRIPT_VERSION = '1.24.29';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -1791,10 +1791,48 @@ if (!countElement) return;
 countElement.textContent = `★ ${count}`;
 countElement.style.display = count ? '' : 'none';
 }
+let footballBookmarkMemory = null;
+let footballBookmarkInitPromise = null;
+let footballBookmarkStorageReady = false;
+async function bookmarkDatabaseRecord(value = null) {
+const db = await openCacheDb();
+try {
+return await new Promise((resolve, reject) => {
+const transaction = db.transaction(CACHE_STORE_NAME, value ? 'readwrite' : 'readonly');
+const store = transaction.objectStore(CACHE_STORE_NAME);
+const request = value
+? store.put({ cacheId: 'bookie:fixture-bookmarks', recordType: 'fixture-bookmarks', bookmarks: value })
+: store.get('bookie:fixture-bookmarks');
+let result = null;
+request.onsuccess = () => { result = value || request.result?.bookmarks || null; };
+transaction.oncomplete = () => resolve(result);
+transaction.onerror = () => reject(transaction.error);
+transaction.onabort = () => reject(transaction.error || new Error('Bookmark storage transaction aborted.'));
+});
+} finally { db.close(); }
+}
+function initializeFootballBookmarkStorage() {
+if (footballBookmarkInitPromise) return footballBookmarkInitPromise;
+footballBookmarkInitPromise = (async () => {
+try {
+const stored = await bookmarkDatabaseRecord();
+let local = null;
+try { local = JSON.parse(localStorage.getItem(FOOTBALL_BOOKMARKS_KEY) || 'null'); } catch {}
+if (stored?.games) footballBookmarkMemory = local?.games && Number(local.updatedAt || 0) > Number(stored.updatedAt || 0) ? local : stored;
+} catch (error) { console.warn('Bookmark database unavailable; using local storage.', error); }
+footballBookmarkStorageReady = true;
+const bookmarks = loadFootballBookmarks();
+updateFootballBookmarkCount(Object.keys(bookmarks.games).length);
+scheduleFootballBookmarkRestore();
+})();
+return footballBookmarkInitPromise;
+}
 function loadFootballBookmarks() {
 let bookmarks = { version: 1, games: {} };
 try {
-const parsed = JSON.parse(localStorage.getItem(FOOTBALL_BOOKMARKS_KEY) || '{}');
+const parsed = footballBookmarkMemory
+? JSON.parse(JSON.stringify(footballBookmarkMemory))
+: JSON.parse(localStorage.getItem(FOOTBALL_BOOKMARKS_KEY) || '{}');
 if (parsed && typeof parsed === 'object' && parsed.games) bookmarks = parsed;
 } catch {}
 const migratedGames = {};
@@ -1813,21 +1851,34 @@ delete bookmarks.games[gameId];
 changed = true;
 }
 });
-if (changed) saveFootballBookmarks(bookmarks);
+if (changed) {
+footballBookmarkMemory = bookmarks;
+if (footballBookmarkStorageReady) saveFootballBookmarks(bookmarks);
+}
 else scheduleFootballBookmarkExpiry(bookmarks);
 updateFootballBookmarkCount(Object.keys(bookmarks.games || {}).length);
 return bookmarks;
 }
-function saveFootballBookmarks(bookmarks) {
+async function saveFootballBookmarks(bookmarks) {
 const games = Object.entries(bookmarks?.games || {})
 .sort((a, b) => Number(b[1]?.savedAt || 0) - Number(a[1]?.savedAt || 0))
 .slice(0, MAX_FOOTBALL_BOOKMARKS);
+const record = { version: 1, updatedAt: Date.now(), games: Object.fromEntries(games) };
+let databaseSaved = false;
+let localSaved = false;
+try { await bookmarkDatabaseRecord(record); databaseSaved = true; }
+catch (error) { console.warn('Bookmark database write failed.', error); }
 try {
-localStorage.setItem(FOOTBALL_BOOKMARKS_KEY, JSON.stringify({ version: 1, games: Object.fromEntries(games) }));
-} catch (error) {
-console.error('Could not save Bookie bookmarks.', error);
-}
-scheduleFootballBookmarkExpiry({ games: Object.fromEntries(games) });
+const serialized = JSON.stringify(record);
+localStorage.setItem(FOOTBALL_BOOKMARKS_KEY, serialized);
+localSaved = localStorage.getItem(FOOTBALL_BOOKMARKS_KEY) === serialized;
+} catch (error) { console.warn('Bookmark local-storage write failed.', error); }
+if (!databaseSaved && !localSaved) return false;
+// Startup chooses the newer complete snapshot when only one backend
+// accepted the latest write, including removals (not a union of games).
+footballBookmarkMemory = record;
+scheduleFootballBookmarkExpiry(record);
+return true;
 }
 function setFootballBookmarkToggleState(toggle, saved) {
 if (!toggle) return;
@@ -1864,9 +1915,12 @@ const saved = Boolean(loadFootballBookmarks().games[getReviewFixtureKey(fixtureS
 matchElement.closest('li.c-pointer')?.classList.toggle('tbp-football-bookmarked', saved);
 setFootballBookmarkToggleState(toggle, saved);
 }
-function toggleFootballBookmark(toggle) {
+async function toggleFootballBookmark(toggle) {
+if (toggle?.dataset.saving === 'true') return;
 const gameId = String(toggle?.dataset.gameId || '');
 if (!gameId) return;
+toggle.dataset.saving = 'true';
+await initializeFootballBookmarkStorage();
 // The reviewed fixture identity is already attached to this control.
 // Torn changes header markup while expanded; never discard a user's
 // explicit Save tap because a second DOM lookup cannot confirm it.
@@ -1889,7 +1943,14 @@ startTimestamp: Number(toggle.dataset.startTimestamp || 0),
 savedAt: Date.now()
 };
 }
-saveFootballBookmarks(bookmarks);
+toggle.textContent = 'Saving…';
+const persisted = await saveFootballBookmarks(bookmarks);
+delete toggle.dataset.saving;
+if (!persisted) {
+setFootballBookmarkToggleState(toggle, wasSaved);
+alert('Bookmark was NOT saved: PDA storage could not be written. Your existing bookmarks have not been changed.');
+return;
+}
 const saved = !wasSaved;
 toggle.closest('li.c-pointer')?.classList.toggle('tbp-football-bookmarked', saved);
 setFootballBookmarkToggleState(toggle, saved);
@@ -1897,6 +1958,7 @@ updateFootballBookmarkCount(Object.keys(bookmarks.games || {}).length);
 }
 function restoreFootballBookmarks() {
 if (document.visibilityState !== 'visible' || !isReviewableBookiePage()) return;
+if (!footballBookmarkStorageReady) return;
 const bookmarks = loadFootballBookmarks();
 Object.values(bookmarks.games || {}).forEach(bookmark => {
 const item = findFootballItemForHref(bookmark.href || `#/${bookmark.sport || 'football'}/${bookmark.gameId}`, bookmark.matchTitle);
@@ -7741,6 +7803,7 @@ startPanelMountObserver();
 try {
 render();
 hydrateFromCache();
+initializeFootballBookmarkStorage();
 startStockCashAssistant();
 scheduleMyBetsSnapshotCapture();
 startVisibleFootballResultCapture();

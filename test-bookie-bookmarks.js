@@ -49,7 +49,8 @@ const toggle = {
 };
 Object.assign(context, {
     loadFootballBookmarks: () => saved,
-    saveFootballBookmarks: value => { saved = value; },
+    saveFootballBookmarks: async value => { saved = value; return true; },
+    initializeFootballBookmarkStorage: async () => {},
     getReviewFixtureKey: (sport, id) => `${sport}:${id}`,
     getReviewSport: () => 'football',
     updateFootballBookmarkCount() {},
@@ -57,13 +58,32 @@ Object.assign(context, {
         button.textContent = enabled ? 'SAVED' : 'SAVE';
     }
 });
-const tapStart = source.indexOf('    function toggleFootballBookmark');
+const tapStart = source.indexOf('    async function toggleFootballBookmark');
 const tapEnd = source.indexOf('    function restoreFootballBookmarks', tapStart);
 vm.runInContext(source.slice(tapStart, tapEnd), context);
-context.toggleFootballBookmark(toggle);
+(async () => {
+await context.toggleFootballBookmark(toggle);
 assert(saved.games['football:123'], 'Save must persist the reviewed fixture');
 assert.equal(toggle.textContent, 'SAVED');
-context.toggleFootballBookmark(toggle);
+await context.toggleFootballBookmark(toggle);
 assert(!saved.games['football:123'], 'Second tap removes the bookmark, not the control');
 assert.equal(toggle.textContent, 'SAVE');
 console.log('Actual mobile Save/Unsave tap regression passed.');
+const saveStart = source.indexOf('    async function saveFootballBookmarks');
+const saveEnd = source.indexOf('    function setFootballBookmarkToggleState', saveStart);
+const storageContext = {
+    MAX_FOOTBALL_BOOKMARKS: 100,
+    FOOTBALL_BOOKMARKS_KEY: 'bookmarks',
+    bookmarkDatabaseRecord: async value => { storageContext.persisted = value; },
+    localStorage: { setItem() { throw new Error('Quota exceeded'); } },
+    scheduleFootballBookmarkExpiry() {},
+    console: { warn() {} }
+};
+vm.createContext(storageContext);
+vm.runInContext(source.slice(saveStart, saveEnd), storageContext);
+assert.equal(await storageContext.saveFootballBookmarks(saved), true, 'Database must persist when PDA localStorage is full');
+assert(storageContext.persisted.games, 'Persisted record available on reload');
+storageContext.bookmarkDatabaseRecord = async () => { throw new Error('Unavailable'); };
+assert.equal(await storageContext.saveFootballBookmarks(saved), false, 'Never claim Saved when both stores fail');
+console.log('PDA bookmark quota/failure persistence checks passed.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
