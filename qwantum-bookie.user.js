@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.25
+// @version      1.24.26
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -109,7 +109,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.25';
+const SCRIPT_VERSION = '1.24.26';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -309,6 +309,7 @@ box-shadow:inset 7px 0 0 #74852e, 0 0 9px rgba(154,170,82,.72)!important;
 li.tbp-football-match > a > ul.pop-game .matchName,
 li.tbp-football-match > a > ul.pop-game .team-names { font-weight:700!important; }
 li.tbp-football-bookmarked > a > ul.pop-game { outline:3px solid #ffd54f!important; outline-offset:-3px!important; }
+ul.pop-game.tbp-bookmark-host { position:relative!important; }
 .tbp-football-badge { display:inline-block; margin-left:7px; padding:2px 5px; border-radius:3px; background:#28a745; color:#fff; font-size:10px; font-weight:bold; vertical-align:middle; }
 .tbp-football-badge-home-yellow { background:#d4ad00; color:#171300; }
 .tbp-football-badge-home-lime { background:#7fb52c; color:#101500; }
@@ -1841,6 +1842,7 @@ if (!matchElement || !fixture?.gameId || !fixture?.matchType) return;
 const gameBar = matchElement.closest('ul.pop-game')
 || matchElement.closest('li.c-pointer')?.querySelector('ul.pop-game');
 if (!gameBar) return;
+gameBar.classList.add('tbp-bookmark-host');
 let toggle = gameBar.querySelector('.tbp-football-bookmark-toggle');
 if (!toggle) {
 toggle = document.createElement('span');
@@ -1865,6 +1867,13 @@ setFootballBookmarkToggleState(toggle, saved);
 function toggleFootballBookmark(toggle) {
 const gameId = String(toggle?.dataset.gameId || '');
 if (!gameId) return;
+const item = toggle.closest('li.c-pointer');
+const ownLink = item?.querySelector('a[href*="#/football/"], a[href*="#/hockey/"]');
+if (!ownLink || normalizeReviewHref(ownLink.getAttribute('href')) !== normalizeReviewHref(toggle.dataset.href)) {
+toggle.remove();
+scheduleFootballBookmarkRestore();
+return;
+}
 const bookmarks = loadFootballBookmarks();
 const sport = toggle.dataset.sport || getReviewSport(toggle.dataset.href) || 'football';
 const bookmarkKey = getReviewFixtureKey(sport, gameId);
@@ -1893,6 +1902,16 @@ updateFootballBookmarkCount(Object.keys(bookmarks.games || {}).length);
 function restoreFootballBookmarks() {
 if (document.visibilityState !== 'visible' || !isReviewableBookiePage()) return;
 const bookmarks = loadFootballBookmarks();
+// Torn can recycle list nodes. Never leave a saved badge on a node
+// whose own fixture link no longer matches that badge's stored identity.
+document.querySelectorAll('.tbp-football-bookmark-toggle').forEach(toggle => {
+const item = toggle.closest('li.c-pointer');
+const link = item?.querySelector('a[href*="#/football/"], a[href*="#/hockey/"]');
+if (!link || normalizeReviewHref(link.getAttribute('href')) !== normalizeReviewHref(toggle.dataset.href)) {
+item?.classList.remove('tbp-football-bookmarked');
+toggle.remove();
+}
+});
 Object.values(bookmarks.games || {}).forEach(bookmark => {
 const item = findFootballItemForHref(bookmark.href || `#/${bookmark.sport || 'football'}/${bookmark.gameId}`);
 if (!item || !bookmark.matchType) return;
@@ -2602,13 +2621,14 @@ return String(value ?? '')
 .replace(/"/g, '&quot;')
 .replace(/'/g, '&#039;');
 }
-function findFootballItemForHref(href) {
-if (location.hash === href) {
-const activeItem = document.querySelector('li.c-pointer.active');
-if (activeItem) return activeItem;
+function normalizeReviewHref(href) {
+return String(href || '').match(/#\/(football|hockey)\/(\d+)(?:$|[/?&])/i)?.[0]?.replace(/[/?&]$/, '').toLowerCase() || '';
 }
+function findFootballItemForHref(href) {
+const expected = normalizeReviewHref(href);
+if (!expected) return null;
 const link = Array.from(document.querySelectorAll('a[href*="#/football/"], a[href*="#/hockey/"]'))
-.find(candidate => candidate.getAttribute('href') === href);
+.find(candidate => normalizeReviewHref(candidate.getAttribute('href')) === expected);
 return link?.closest('li.c-pointer') || null;
 }
 function getFootballGameId(item, href = '') {
