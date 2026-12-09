@@ -35,7 +35,14 @@ assert.equal(context.stockCashWindowIsAttached({ isConnected: true }, { isConnec
 assert.equal(context.stockCashWindowIsAttached({ isConnected: true }, { isConnected: false }), false);
 assert.equal(context.stockCashWindowIsAttached({ isConnected: false }, { isConnected: true }), false);
 assert(!source.includes('tbpCashAttached'), 'A stale DOM marker must not prevent remounting');
-assert(source.includes('document.body.appendChild(box)'), 'Mount outside Torn stock layout');
+assert(source.includes("tradeWrapper.insertAdjacentElement('afterend', box)"), 'Mount inline with stock trade controls');
+assert(!source.includes('priceFallback'), 'No manual price entry');
+const headerPrice = { textContent: '658.55' };
+const expandedDetails = { previousElementSibling: { querySelector: selector => selector === '[class^="price"]' ? headerPrice : null }, parentElement: null, textContent: '' };
+const nestedSell = { parentElement: expandedDetails, textContent: '' };
+assert.equal(context.readStockCashPrice(nestedSell), 658.55, 'Read price from the header preceding expanded stock details');
+headerPrice.textContent = '661.04';
+assert.equal(context.readStockCashPrice(nestedSell), 661.04, 'Re-read the current header price rather than caching it');
 assert(Number.isNaN(context.readStockCashPrice(scope('Bought $663.64'))));
 assert(Number.isNaN(context.readStockCashPrice(scope('How many shares would you like to sell How many shares would you like to sell Current $1.00'))));
 const tableRow = { innerText: 'Current\n$658.55\n$658.55\n$658.55', parentElement: null };
