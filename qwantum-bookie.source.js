@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.29
+// @version      1.24.30
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -116,7 +116,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.29';
+    const SCRIPT_VERSION = '1.24.30';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -5802,6 +5802,41 @@ ${safeJson(log.raw)}
         `;
     }
 
+    function bookieCacheGroups() {
+        // Explicit allow-list only: never use localStorage.clear(), delete the
+        // database, or remove records by a broad tbp_ prefix.
+        return {
+            odds: { label: 'Odds observations', keys: ['tbp_football_odds_history'], note: 'Deletes past observed odds movements. They cannot be recovered; new observations start when you view games again.' },
+            scores: { label: 'Scores and API fixture matches', keys: ['tbp_football_score_date_cache', 'tbp_football_score_matches', 'tbp_football_auto_score_audit'], note: 'Clears cached scores and provider matches. Later score checks will need fresh API requests. Usage counters and the 10-minute cycle are preserved.' },
+            goals: { label: 'Goals and ranked-war results', keys: ['tbp_goals_cache', 'tbp_goals_war_report_cache', 'tbp_goals_daily_boundaries'], note: 'Clears downloaded goal/calendar/war results, not your targets. Reopening Goals can make fresh API requests.' },
+            assistants: { label: 'Training and Chain results', keys: ['tbp_training_assistant_cache', 'tbp_chain_assistant_report_cache'], note: 'Clears downloaded gym/perk and chain results. Assistant settings and API keys are retained.' },
+            bookmarks: { label: 'Saved game bookmarks', keys: ['tbp_football_bookmarks'], note: 'Permanently removes all saved stars on this device, including the database copy. Does not remove captured bets or loan records.' }
+        };
+    }
+
+    function cacheLocalSize(keys) {
+        try {
+            return keys.reduce((bytes, key) => bytes + (localStorage.getItem(key) || '').length * 2, 0);
+        } catch { return 0; }
+    }
+
+    function renderBookieCacheSettings() {
+        return `<details class="tbp-card"><summary style="font-weight:bold; cursor:pointer;">Cache and saved data</summary><div class="tbp-muted" style="margin-top:8px;">Clear only the category you need. Buttons clear and reload this page; save any Settings edits first. Sizes are approximate local-storage data only, not database usage.</div>${Object.entries(bookieCacheGroups()).map(([id, group]) => `<div style="border-top:1px solid #444; margin-top:10px; padding-top:8px;"><strong>${group.label}</strong><div class="tbp-muted" style="margin:5px 0;">${group.note}</div><div class="tbp-row"><span class="tbp-muted">${(cacheLocalSize(group.keys) / 1024).toFixed(1)} KB locally${id === 'bookmarks' ? ' + database copy' : ''}</span><button type="button" class="tbp-btn tbp-btn-danger" data-tbp-clear-cache="${id}">Clear and reload</button></div></div>`).join('')}<div class="tbp-muted" style="border-top:1px solid #444; margin-top:10px; padding-top:8px;">Protected: all loans, payments and skipped weeks; API keys/settings; captured bet details and links; Bookie API log history; rate limits. There is no wipe-everything button. Odds/bookmark deletions cannot be undone.</div></details>`;
+    }
+
+    async function clearBookieCacheGroup(id) {
+        const group = bookieCacheGroups()[id];
+        if (!group) throw new Error('Unknown cache category.');
+        if (id === 'bookmarks') {
+            await initializeFootballBookmarkStorage();
+            // Commit an empty snapshot, rather than removing only the local
+            // copy and accidentally resurrecting old database-backed stars.
+            if (!await saveFootballBookmarks({ version: 1, games: {} })) throw new Error('Could not persist cleared bookmarks.');
+            return;
+        }
+        group.keys.forEach(key => localStorage.removeItem(key));
+    }
+
     function renderSettings(body) {
         const scoreUsage = loadFootballScoreUsage();
         const sportsDbUsage = getSportsDbUsage();
@@ -5880,6 +5915,7 @@ ${safeJson(log.raw)}
             </details>
 
             <button class="tbp-btn tbp-btn-success" id="tbp-save-settings" style="width:100%;">Save Settings</button>
+            ${renderBookieCacheSettings()}
         `;
     }
 
@@ -6832,6 +6868,26 @@ ${safeJson(log.raw)}
             btn.innerText = 'Full Rescan';
             render();
         };
+
+        document.querySelectorAll('[data-tbp-clear-cache]').forEach(button => {
+            button.onclick = async event => {
+                event.preventDefault();
+                if (button.disabled) return;
+                const id = button.dataset.tbpClearCache;
+                const group = bookieCacheGroups()[id];
+                if (!group || !confirm(`Clear ${group.label}? ${group.note}\n\nLoan/payment records, captured bets, API keys and rate limits are protected. The page will reload and unsaved Settings edits will be lost.`)) return;
+                button.disabled = true;
+                button.textContent = 'Clearing...';
+                try {
+                    await clearBookieCacheGroup(id);
+                    location.reload();
+                } catch (error) {
+                    alert(`Could not completely clear this category: ${String(error?.message || error)}`);
+                    button.disabled = false;
+                    button.textContent = 'Clear and reload';
+                }
+            };
+        });
 
         const saveSettingsBtn = document.getElementById('tbp-save-settings');
         if (saveSettingsBtn) {
