@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.33
+// @version      1.24.34
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -116,7 +116,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.33';
+const SCRIPT_VERSION = '1.24.34';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -4750,40 +4750,35 @@ const selected = budgetData?.holdings?.find(stock => stock.id === budgetData.sel
 const funds = calculateBudgetFunds(valid ? budgetData.allowance : 0, totals, openBets);
 body.innerHTML = `
 <div class="tbp-card"><strong>Daily betting budget · ${day}</strong>
-<div class="tbp-muted" style="margin-top:5px;">Resets at midnight Eastern (New York). Starting budget is 10% of the selected stock value. Settled net profit increases it; losses reduce it. Open stakes are reserved until settlement.</div>
 <select class="tbp-select" id="tbp-budget-stock" ${budgetLoading ? 'disabled' : ''}>
 <option value="auto" ${budgetSelection === 'auto' ? 'selected' : ''}>Auto · largest holding</option>
 ${(budgetData?.holdings || []).map(stock => `<option value="${escapeHtml(stock.id)}" ${budgetSelection === stock.id ? 'selected' : ''}>${escapeHtml(stock.acronym || stock.name)} · ${money(stock.value)}</option>`).join('')}
 </select>
 ${valid ? `
 <div class="tbp-row"><span>Selected stock</span><strong>${escapeHtml(selected?.name || budgetData.selectedId)}</strong></div>
-<div class="tbp-row"><span>Holding value at calculation</span><strong>${money(budgetData.value)}</strong></div>
-<div class="tbp-row"><span>Starting budget · 10%</span><strong class="tbp-blue">${money(funds.base)}</strong></div>
+<div class="tbp-row"><span>Stock value</span><strong>${money(budgetData.value)}</strong></div>
+<div class="tbp-row"><span>Starting · 10%</span><strong class="tbp-blue">${money(funds.base)}</strong></div>
 <div class="tbp-row"><span>Daily net</span><strong class="${totals.net >= 0 ? 'tbp-win' : 'tbp-loss'}">${money(totals.net)}</strong></div>
-<div class="tbp-row"><span>Adjusted daily budget</span><strong class="tbp-blue">${money(funds.adjusted)}</strong></div>
-<div class="tbp-row"><span>Reserved · open stakes</span><strong>${money(funds.reserved)}</strong></div>
-<div class="tbp-row"><span>Available for next bets</span><strong class="${funds.overBudget ? 'tbp-loss' : 'tbp-win'}">${money(funds.available)}</strong></div>
-${funds.overBudget ? `<div class="tbp-loss">Exposure exceeds budget by ${money(funds.overBudget)}. Do not place additional stakes.</div>` : ''}
-<div class="tbp-muted" style="margin-top:5px;">Starting budget fixed until midnight or Recalculate. Calculated ${escapeHtml(new Date(budgetData.calculatedAt).toLocaleString())}. Returned stakes become available again; only profit is added, not the whole payout.</div>
-` : '<div class="tbp-muted">No current allowance for this day/selection. Recalculate to fetch your portfolio and today\'s bets.</div>'}
+<div class="tbp-row"><span>Daily budget</span><strong class="tbp-blue">${money(funds.adjusted)}</strong></div>
+<div class="tbp-row"><span>In open bets</span><strong>${money(funds.reserved)}</strong></div>
+<div class="tbp-row"><span>Available</span><strong class="${funds.overBudget ? 'tbp-loss' : 'tbp-win'}">${money(funds.available)}</strong></div>
+${funds.overBudget ? `<div class="tbp-loss">Over budget: ${money(funds.overBudget)}</div>` : ''}
+` : '<div class="tbp-muted">Recalculate to load budget.</div>'}
 </div>
 <div class="tbp-card">
-<div class="tbp-row"><span>Total staked today · turnover</span><strong>${money(totals.spent)} · ${totals.bets} bets</strong></div>
-<div class="tbp-row"><span>Won · settled profit</span><strong class="tbp-win">${money(totals.won)}</strong></div>
-<div class="tbp-row"><span>Lost · settled stakes</span><strong class="tbp-loss">${money(totals.lost)}</strong></div>
+<div class="tbp-row"><span>Staked</span><strong>${money(totals.spent)} · ${totals.bets} bets</strong></div>
+<div class="tbp-row"><span>Won</span><strong class="tbp-win">${money(totals.won)}</strong></div>
+<div class="tbp-row"><span>Lost</span><strong class="tbp-loss">${money(totals.lost)}</strong></div>
 <div class="tbp-row"><span>Refunded</span><strong>${money(totals.refunded)}</strong></div>
-<div class="tbp-muted">Turnover can exceed the starting budget when returned stakes are reused. It is not deducted again. Results use settlement dates, including older bets settling today. Recalculate refreshes today's logs.</div>
 </div>
-<div class="tbp-card"><strong>Open bets · cached</strong>
+<div class="tbp-card"><strong>Open bets</strong>
 <div class="tbp-row"><span>${openBets.length} open bets</span><strong>${money(funds.reserved)} stake</strong></div>
 ${openBets.map(bet => `<div class="tbp-row"><span>${escapeHtml(bet.fixture?.matchTitle || bet.fixture?.homeTeam || 'Uncaptured bet')} · x${num(bet.odds)}</span><strong>${money(bet.stake)}</strong></div>`).join('')}
-<div class="tbp-muted">All known open stakes, including earlier days, are reserved conservatively. Missing/stale open bets can make available funds inaccurate; capture My Bets or rescan if needed.</div>
 </div>
 ${budgetError ? `<div class="tbp-card tbp-loss">${escapeHtml(budgetError)}</div>` : ''}
-<div class="tbp-card tbp-muted">Auto activity: ${budgetAutoRefresh ? 'every 5 minutes while Budget is open and visible' : 'off'}. At most 3 log requests per activity refresh. Errors also wait 5 minutes. Starting allowance is unchanged.<br>Activity checked: ${budgetData?.activityUpdatedAt || budgetData?.calculatedAt ? escapeHtml(new Date(budgetData.activityUpdatedAt || budgetData.calculatedAt).toLocaleString()) : 'Not yet'}.</div>
-<button class="tbp-btn tbp-btn-primary" id="tbp-budget-activity" style="width:100%; margin-bottom:7px;" ${budgetLoading ? 'disabled' : ''}>${budgetLoading ? 'Updating…' : 'Refresh betting activity · 5-minute limit'}</button>
-<button class="tbp-btn" id="tbp-budget-recalculate" style="width:100%;" ${budgetLoading ? 'disabled' : ''}>Recalculate starting budget · refresh stocks</button>
-<div class="tbp-muted" style="margin-top:6px;">Tracker only: does not block Torn betting controls or other devices. No bets or stock sales are placed. API requests share the existing rate cap.</div>`;
+<div class="tbp-muted" style="margin-bottom:7px;">Auto: ${budgetAutoRefresh ? '5 min' : 'off'} · Updated ${budgetData?.activityUpdatedAt || budgetData?.calculatedAt ? escapeHtml(new Date(budgetData.activityUpdatedAt || budgetData.calculatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) : '—'}</div>
+<div class="tbp-btn-row"><button class="tbp-btn tbp-btn-primary" id="tbp-budget-activity" ${budgetLoading ? 'disabled' : ''}>${budgetLoading ? 'Updating…' : 'Refresh activity'}</button>
+<button class="tbp-btn" id="tbp-budget-recalculate" ${budgetLoading ? 'disabled' : ''}>Recalculate budget</button></div>`;
 if (!valid && !budgetLoading && !budgetError && !isMinimized && document.visibilityState === 'visible') setTimeout(recalculateBudget, 0);
 if (valid && budgetAutoRefresh && !budgetLoading) setTimeout(() => refreshBudgetActivity(), 0);
 }
@@ -7586,7 +7581,7 @@ try { candidate = new TextDecoder().decode(candidate); } catch { continue; }
 }
 for (let depth = 0; depth < 2; depth += 1) {
 if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-const looksLikeApiData = candidate.error || candidate.gym || candidate.perks || candidate.gyms || candidate.personalstats || candidate.profile || candidate.rankedwars || candidate.rankedwarreport || candidate.wars || candidate.attacks;
+const looksLikeApiData = candidate.error || candidate.stocks || candidate.gym || candidate.perks || candidate.gyms || candidate.personalstats || candidate.profile || candidate.rankedwars || candidate.rankedwarreport || candidate.wars || candidate.attacks;
 if (looksLikeApiData) return candidate;
 break;
 }

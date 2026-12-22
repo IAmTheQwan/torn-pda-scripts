@@ -42,4 +42,18 @@ assert(refresh.includes('page < 3'));
 assert(refresh.includes("document.visibilityState !== 'visible'"));
 assert(refresh.includes('localStorage.setItem(\'tbp_budget_activity_attempt_at\''));
 assert(refresh.includes('budgetData = { ...snapshot, logThrough: through, activityUpdatedAt: Date.now() }'));
+const decodeStart = source.indexOf('    function decodeTrainingApiResponse');
+const decodeEnd = source.indexOf('    function validateTrainingApiResponse', decodeStart);
+vm.runInContext(source.slice(decodeStart, decodeEnd), context);
+const portfolioResponse = { stocks: [{ id: 1, shares: 100 }] };
+for (const response of [portfolioResponse, JSON.stringify(portfolioResponse), { responseText: JSON.stringify(portfolioResponse) }, { data: portfolioResponse }, { body: JSON.stringify(portfolioResponse) }]) {
+    assert.equal(context.decodeTrainingApiResponse(response).stocks[0].shares, 100, 'Accept valid stock data in desktop/PDA wrappers');
+}
+assert.equal(context.decodeTrainingApiResponse({ stocks: [] }).stocks.length, 0, 'Empty portfolios are valid API responses');
+assert.throws(() => context.decodeTrainingApiResponse({ responseText: '<html>Unavailable</html>' }), /unreadable/);
+assert.equal(context.decodeTrainingApiResponse({ perks: [] }).perks.length, 0, 'Keep existing training response support');
+const budgetUI = source.slice(source.indexOf('    function renderBudget'), source.indexOf('    function startBudgetDayRollover'));
+assert(!budgetUI.includes('Turnover can exceed'));
+assert(!budgetUI.includes('At most 3 log requests'));
+assert(budgetUI.includes('Refresh activity'));
 console.log('Budget timezone, holdings, daily accounting and snapshot checks passed.');
