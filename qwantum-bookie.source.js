@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.35
+// @version      1.24.36
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -126,7 +126,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.35';
+    const SCRIPT_VERSION = '1.24.36';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -5128,6 +5128,29 @@
         return totals;
     }
 
+    function calculateBudgetOpenBets(logs) {
+        const pending = [];
+        const seen = new Set();
+        // Unlike the legacy Open view, budget exposure must not stop at a
+        // deposit/withdrawal or an arbitrary gap between bet clusters.
+        for (const log of [...logs].sort((a, b) => Number(a.timestamp) - Number(b.timestamp))) {
+            if (seen.has(String(log.id))) continue;
+            seen.add(String(log.id));
+            const type = classifyLog(log);
+            const key = getSelectionKey(log);
+            const stake = getBetAmount(log);
+            if (type === 'placed' && stake > 0) {
+                pending.push({ id: log.id, key, stake, odds: getOdds(log), timestamp: log.timestamp });
+            } else if (key && ['win', 'loss', 'refund'].includes(type)) {
+                const candidates = pending.map((bet, index) => ({ bet, index })).filter(({ bet }) => bet.key === key && (stake <= 0 || Math.abs(bet.stake - stake) < 1));
+                // With no stake in the settlement, only release unambiguous
+                // exposure. A missing identifier must never free unrelated bets.
+                if (candidates.length && (stake > 0 || candidates.length === 1)) pending.splice(candidates[0].index, 1);
+            }
+        }
+        return pending.sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
+    }
+
     function calculateBudgetFunds(baseAllowance, totals, pendingBets) {
         const base = Math.max(0, Number(baseAllowance || 0));
         const adjusted = base + Number(totals.net || 0);
@@ -5247,7 +5270,8 @@
         const valid = budgetData?.day === day && budgetData?.selection === budgetSelection;
         const totals = calculateBudgetDay(rawLogs, day);
         const selected = budgetData?.holdings?.find(stock => stock.id === budgetData.selectedId);
-        const funds = calculateBudgetFunds(valid ? budgetData.allowance : 0, totals, openBets);
+        const budgetOpen = calculateBudgetOpenBets(rawLogs).map(bet => ({ ...bet, fixture: findFixtureForOpenBet({ ...bet, timestamp: bet.timestamp }, bet.stake, bet.odds) }));
+        const funds = calculateBudgetFunds(valid ? budgetData.allowance : 0, totals, budgetOpen);
         body.innerHTML = `
             <div class="tbp-card"><strong>Daily betting budget · ${day}</strong>
                 <select class="tbp-select" id="tbp-budget-stock" ${budgetLoading ? 'disabled' : ''}>
@@ -5272,8 +5296,8 @@
                 <div class="tbp-row"><span>Refunded</span><strong>${money(totals.refunded)}</strong></div>
             </div>
             <div class="tbp-card"><strong>Open bets</strong>
-                <div class="tbp-row"><span>${openBets.length} open bets</span><strong>${money(funds.reserved)} stake</strong></div>
-                ${openBets.map(bet => `<div class="tbp-row"><span>${escapeHtml(bet.fixture?.matchTitle || bet.fixture?.homeTeam || 'Uncaptured bet')} · x${num(bet.odds)}</span><strong>${money(bet.stake)}</strong></div>`).join('')}
+                <div class="tbp-row"><span>${budgetOpen.length} open bets</span><strong>${money(funds.reserved)} stake</strong></div>
+                ${budgetOpen.map(bet => `<div class="tbp-row"><span>${escapeHtml(bet.fixture?.matchTitle || bet.fixture?.homeTeam || 'Uncaptured bet')} · x${num(bet.odds)}</span><strong>${money(bet.stake)}</strong></div>`).join('')}
             </div>
             ${budgetError ? `<div class="tbp-card tbp-loss">${escapeHtml(budgetError)}</div>` : ''}
             <div class="tbp-muted" style="margin-bottom:7px;">Auto: ${budgetAutoRefresh ? '5 min' : 'off'} · Updated ${budgetData?.activityUpdatedAt || budgetData?.calculatedAt ? escapeHtml(new Date(budgetData.activityUpdatedAt || budgetData.calculatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) : '—'}</div>
