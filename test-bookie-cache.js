@@ -6,9 +6,12 @@ const start = source.indexOf('    function bookieCacheGroups');
 const end = source.indexOf('    function renderSettings', start);
 const data = new Map();
 let bookmarkSnapshot = null;
+let budgetSnapshot = 'unchanged';
 const context = {
     localStorage: { getItem: key => data.get(key) ?? null, removeItem: key => data.delete(key) },
     initializeFootballBookmarkStorage: async () => {},
+    initializeBudgetStorage: async () => {},
+    persistBudgetSnapshot: async value => { budgetSnapshot = value; data.delete('tbp_budget_cache'); return value; },
     saveFootballBookmarks: async value => { bookmarkSnapshot = value; return true; }
 };
 vm.createContext(context);
@@ -30,6 +33,7 @@ vm.runInContext(source.slice(start, end), context);
         for (const key of protectedKeys) assert.equal(data.get(key), 'protected');
     }
     await context.clearBookieCacheGroup('bookmarks');
+    assert.equal(budgetSnapshot, null, 'Budget clear must also clear its database copy');
     assert.deepEqual(Object.keys(bookmarkSnapshot.games), [], 'Clear stars in both stores via confirmed persistence');
     await assert.rejects(context.clearBookieCacheGroup('all'), /Unknown cache/);
     context.saveFootballBookmarks = async () => false;

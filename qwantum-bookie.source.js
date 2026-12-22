@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.34
+// @version      1.24.35
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -40,6 +40,9 @@
     let budgetData = (() => { try { return JSON.parse(localStorage.getItem('tbp_budget_cache') || 'null'); } catch { return null; } })();
     let budgetLoading = false;
     let budgetError = '';
+    let budgetStorageReady = false;
+    let budgetStoragePromise = null;
+    let budgetLastActivityAttempt = 0;
     let budgetAutoRefresh = JSON.parse(localStorage.getItem('tbp_budget_auto_refresh') ?? 'true');
     const BUDGET_ACTIVITY_INTERVAL_MS = 5 * 60 * 1000;
     let goalsApiKey = localStorage.getItem('tbp_goals_api_key') || '';
@@ -123,7 +126,7 @@
     })();
 
     const CACHE_DB_NAME = 'tbp_bookie_history';
-    const SCRIPT_VERSION = '1.24.34';
+    const SCRIPT_VERSION = '1.24.35';
     const CACHE_DB_VERSION = 1;
     const CACHE_STORE_NAME = 'logs';
     const MAX_API_PAGES_PER_SCAN = 50;
@@ -5028,6 +5031,60 @@
         updateFootballOddsChangeStrip();
     }
 
+    async function budgetDatabaseRecord(snapshot = undefined) {
+        const owner = await getCacheOwner();
+        if (!owner) throw new Error('Bookie API key required.');
+        const db = await openCacheDb();
+        try {
+            return await new Promise((resolve, reject) => {
+                const writing = snapshot !== undefined;
+                const transaction = db.transaction(CACHE_STORE_NAME, writing ? 'readwrite' : 'readonly');
+                const store = transaction.objectStore(CACHE_STORE_NAME);
+                const record = { cacheId: `${owner}:daily-budget`, owner, recordType: 'daily-budget', snapshot, updatedAt: Date.now() };
+                const request = writing ? store.put(record) : store.get(record.cacheId);
+                let result = null;
+                request.onsuccess = () => { result = writing ? record : request.result; };
+                transaction.oncomplete = () => resolve(result);
+                transaction.onerror = () => reject(transaction.error);
+                transaction.onabort = () => reject(transaction.error || new Error('Budget storage transaction aborted.'));
+            });
+        } finally { db.close(); }
+    }
+
+    function initializeBudgetStorage() {
+        if (budgetStoragePromise) return budgetStoragePromise;
+        budgetStoragePromise = (async () => {
+            try {
+                const record = await budgetDatabaseRecord();
+                if (record && Number(record.updatedAt || 0) >= Number(budgetData?.updatedAt || budgetData?.activityUpdatedAt || budgetData?.calculatedAt || 0)) budgetData = record.snapshot || null;
+            } catch (error) { console.warn('Budget database unavailable; using local snapshot.', error); }
+            budgetLastActivityAttempt = Number(budgetData?.activityAttemptAt || 0);
+            budgetStorageReady = true;
+        })();
+        return budgetStoragePromise;
+    }
+
+    async function persistBudgetSnapshot(snapshot) {
+        const next = snapshot ? { ...snapshot, updatedAt: Date.now() } : null;
+        let localSaved = false, databaseSaved = false;
+        try {
+            if (next) {
+                const text = JSON.stringify(next);
+                localStorage.setItem('tbp_budget_cache', text);
+                localSaved = localStorage.getItem('tbp_budget_cache') === text;
+            } else { localStorage.removeItem('tbp_budget_cache'); localSaved = true; }
+        } catch (error) { console.warn('Budget local storage full; using database.', error); }
+        try { await budgetDatabaseRecord(next); databaseSaved = true; }
+        catch (error) { console.warn('Budget database write failed.', error); }
+        if (!next && !databaseSaved) throw new Error('Could not clear the database budget copy. Try again.');
+        if (!databaseSaved && !localSaved) throw new Error('Budget storage is full. Clear a cache category in Settings.');
+        return next;
+    }
+
+    function budgetErrorText(error) {
+        return error?.name === 'QuotaExceededError' ? 'PDA storage is full. Clear a cache category in Settings.' : String(error?.message || error);
+    }
+
     function budgetDayKey(timestamp = Date.now()) {
         const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(timestamp));
         const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
@@ -5124,9 +5181,8 @@
             await storeCachedLogs([...logs.values()]);
             buildBookieData();
             const next = { day, selection: budgetSelection, holdings, selectedId: chosen.id, value: chosen.value, allowance: Math.floor(chosen.value * 0.1), calculatedAt: Date.now(), logThrough: toNow };
-            localStorage.setItem('tbp_budget_cache', JSON.stringify(next));
-            budgetData = next;
-        } catch (error) { budgetError = String(error?.message || error); }
+            budgetData = await persistBudgetSnapshot(next);
+        } catch (error) { budgetError = budgetErrorText(error); }
         finally { budgetLoading = false; render(); }
     }
 
@@ -5139,7 +5195,7 @@
         if (!manual && (!budgetAutoRefresh || activeTab !== 'budget' || isMinimized || document.visibilityState !== 'visible')) return;
         const day = budgetDayKey();
         if (budgetData?.day !== day || budgetData?.selection !== budgetSelection) return;
-        const lastAttempt = Number(localStorage.getItem('tbp_budget_activity_attempt_at') || 0);
+        const lastAttempt = Math.max(budgetLastActivityAttempt, Number(localStorage.getItem('tbp_budget_activity_attempt_at') || 0));
         const lastSuccess = Math.max(Number(budgetData.activityUpdatedAt || 0), Number(budgetData.calculatedAt || 0));
         if (!budgetActivityDue(Date.now(), lastAttempt, lastSuccess)) {
             if (manual) { budgetError = 'Activity refresh is limited to once every 5 minutes. The starting budget has not changed.'; render(); }
@@ -5147,12 +5203,14 @@
         }
         // Record attempts (not only successes) before sending requests. Errors,
         // tab switching and reloading must not bypass the refresh interval.
-        localStorage.setItem('tbp_budget_activity_attempt_at', String(Date.now()));
+        budgetLastActivityAttempt = Date.now();
+        try { localStorage.setItem('tbp_budget_activity_attempt_at', String(budgetLastActivityAttempt)); } catch {}
         budgetLoading = true;
         budgetError = '';
         const snapshot = budgetData;
         render();
         try {
+            await persistBudgetSnapshot({ ...snapshot, activityAttemptAt: budgetLastActivityAttempt });
             const from = Math.max(budgetDayStart(day), Number(snapshot.logThrough || 0) - 1);
             const through = Math.floor(Date.now() / 1000);
             let to = through, complete = false;
@@ -5174,13 +5232,17 @@
             incoming.forEach((log, id) => merged.set(id, log));
             rawLogs = [...merged.values()].sort((a, b) => b.timestamp - a.timestamp);
             buildBookieData();
-            budgetData = { ...snapshot, logThrough: through, activityUpdatedAt: Date.now() };
-            localStorage.setItem('tbp_budget_cache', JSON.stringify(budgetData));
-        } catch (error) { budgetError = String(error?.message || error); }
+            budgetData = await persistBudgetSnapshot({ ...snapshot, logThrough: through, activityUpdatedAt: Date.now(), activityAttemptAt: budgetLastActivityAttempt });
+        } catch (error) { budgetError = budgetErrorText(error); }
         finally { budgetLoading = false; render(); }
     }
 
     function renderBudget(body) {
+        if (!budgetStorageReady) {
+            body.innerHTML = '<div class="tbp-card tbp-muted">Loading budget…</div>';
+            initializeBudgetStorage().then(() => { if (activeTab === 'budget') render(); });
+            return;
+        }
         const day = budgetDayKey();
         const valid = budgetData?.day === day && budgetData?.selection === budgetSelection;
         const totals = calculateBudgetDay(rawLogs, day);
@@ -6051,6 +6113,12 @@ ${safeJson(log.raw)}
     async function clearBookieCacheGroup(id) {
         const group = bookieCacheGroups()[id];
         if (!group) throw new Error('Unknown cache category.');
+        if (id === 'budget') {
+            await initializeBudgetStorage();
+            await persistBudgetSnapshot(null);
+            budgetData = null;
+            return;
+        }
         if (id === 'bookmarks') {
             await initializeFootballBookmarkStorage();
             // Commit an empty snapshot, rather than removing only the local

@@ -41,7 +41,7 @@ assert(!refresh.includes('requestBudgetStocks('), 'Activity refresh must not ref
 assert(refresh.includes('page < 3'));
 assert(refresh.includes("document.visibilityState !== 'visible'"));
 assert(refresh.includes('localStorage.setItem(\'tbp_budget_activity_attempt_at\''));
-assert(refresh.includes('budgetData = { ...snapshot, logThrough: through, activityUpdatedAt: Date.now() }'));
+assert(refresh.includes('budgetData = await persistBudgetSnapshot({ ...snapshot, logThrough: through, activityUpdatedAt: Date.now()'));
 const decodeStart = source.indexOf('    function decodeTrainingApiResponse');
 const decodeEnd = source.indexOf('    function validateTrainingApiResponse', decodeStart);
 vm.runInContext(source.slice(decodeStart, decodeEnd), context);
@@ -57,3 +57,22 @@ assert(!budgetUI.includes('Turnover can exceed'));
 assert(!budgetUI.includes('At most 3 log requests'));
 assert(budgetUI.includes('Refresh activity'));
 console.log('Budget timezone, holdings, daily accounting and snapshot checks passed.');
+
+const persistStart = source.indexOf('    async function persistBudgetSnapshot');
+const persistEnd = source.indexOf('    function budgetDayKey', persistStart);
+const quotaContext = {
+    localStorage: { setItem() { const error = new Error('The quota has been exceeded.'); error.name = 'QuotaExceededError'; throw error; } },
+    budgetDatabaseRecord: async value => { quotaContext.saved = value; },
+    console: { warn() {} }
+};
+vm.createContext(quotaContext);
+vm.runInContext(source.slice(persistStart, persistEnd), quotaContext);
+(async () => {
+    const saved = await quotaContext.persistBudgetSnapshot({ allowance: 60000000 });
+    assert.equal(saved.allowance, 60000000);
+    assert.equal(quotaContext.saved.allowance, 60000000, 'Budget must commit to database when localStorage is full');
+    quotaContext.budgetDatabaseRecord = async () => { throw new Error('Database full'); };
+    await assert.rejects(quotaContext.persistBudgetSnapshot({ allowance: 60000000 }), /Budget storage is full/);
+    assert.equal(quotaContext.budgetErrorText({ name: 'QuotaExceededError' }), 'PDA storage is full. Clear a cache category in Settings.');
+    console.log('Budget storage quota fallback checks passed.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
