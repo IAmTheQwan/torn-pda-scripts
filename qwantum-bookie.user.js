@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.30
+// @version      1.24.31
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -31,6 +31,11 @@ let maxPages = Number(localStorage.getItem('tbp_max_pages') || 5);
 let activeTab = localStorage.getItem('tbp_active_tab') || 'open';
 let openTabEnabled = JSON.parse(localStorage.getItem('tbp_open_tab_enabled') || 'false');
 let goalsFeatureEnabled = JSON.parse(localStorage.getItem('tbp_goals_feature_enabled') ?? 'true');
+let budgetFeatureEnabled = JSON.parse(localStorage.getItem('tbp_budget_enabled') || 'false');
+let budgetSelection = localStorage.getItem('tbp_budget_stock') || 'auto';
+let budgetData = (() => { try { return JSON.parse(localStorage.getItem('tbp_budget_cache') || 'null'); } catch { return null; } })();
+let budgetLoading = false;
+let budgetError = '';
 let goalsApiKey = localStorage.getItem('tbp_goals_api_key') || '';
 let goalsTargets = (() => {
 try {
@@ -109,7 +114,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.30';
+const SCRIPT_VERSION = '1.24.31';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -223,8 +228,8 @@ const styles = `
 .tbp-guide-loading.visible { display:inline-flex; }
 .tbp-guide-loading::before { content:''; width:6px; height:6px; border-radius:50%; background:#6ef7ff; box-shadow:0 0 6px rgba(110,247,255,.9); animation:tbp-guide-pulse .8s ease-in-out infinite alternate; }
 @keyframes tbp-guide-pulse { from { opacity:.35; transform:scale(.75); } to { opacity:1; transform:scale(1.15); } }
-.tbp-tabs { display:flex; background:#222; border-bottom:1px solid #333; }
-.tbp-tab { flex:1; padding:10px 3px; text-align:center; cursor:pointer; font-size:9px; text-transform:uppercase; color:#888; }
+.tbp-tabs { display:flex; overflow-x:auto; background:#222; border-bottom:1px solid #333; }
+.tbp-tab { flex:1 0 48px; padding:10px 3px; text-align:center; cursor:pointer; font-size:9px; text-transform:uppercase; color:#888; }
 .tbp-tab.active { background:#333; border-bottom:2px solid #007bff; color:#fff; font-weight:bold; }
 .tbp-content { padding:12px; max-height:460px; overflow-y:auto; scrollbar-width:thin; }
 .tbp-card { background:#242424; border:1px solid #333; border-radius:6px; padding:10px; margin-bottom:8px; }
@@ -364,6 +369,7 @@ localStorage.setItem('tbp_max_pages', maxPages);
 localStorage.setItem('tbp_active_tab', activeTab);
 localStorage.setItem('tbp_open_tab_enabled', JSON.stringify(openTabEnabled));
 localStorage.setItem('tbp_goals_feature_enabled', JSON.stringify(goalsFeatureEnabled));
+localStorage.setItem('tbp_budget_enabled', JSON.stringify(budgetFeatureEnabled));
 localStorage.setItem('tbp_goals_api_key', goalsApiKey);
 localStorage.setItem('tbp_goals_targets', JSON.stringify(goalsTargets));
 localStorage.setItem('tbp_minimized', JSON.stringify(isMinimized));
@@ -4542,6 +4548,7 @@ if (!showDebug && activeTab === 'debug') activeTab = defaultVisibleTab;
 if (activeTab === 'today'
 || (!openTabEnabled && activeTab === 'open')
 || (!goalsFeatureEnabled && activeTab === 'goals')
+|| (!budgetFeatureEnabled && activeTab === 'budget')
 || (!loanFeatureEnabled && activeTab === 'loans')) activeTab = defaultVisibleTab;
 container.className = '';
 const footballBookmarkCount = Object.keys(loadFootballBookmarks().games || {}).length;
@@ -4561,6 +4568,7 @@ ${guidedFootballReviewEnabled && guidedFootballSession.active ? '<button class="
 <div class="tbp-tabs">
 ${openTabEnabled ? `<div class="tbp-tab ${activeTab === 'open' ? 'active' : ''}" data-tab="open">Open</div>` : ''}
 ${goalsFeatureEnabled ? `<div class="tbp-tab ${activeTab === 'goals' ? 'active' : ''}" data-tab="goals">Goals</div>` : ''}
+${budgetFeatureEnabled ? `<div class="tbp-tab ${activeTab === 'budget' ? 'active' : ''}" data-tab="budget">Budget</div>` : ''}
 ${loanFeatureEnabled ? `<div class="tbp-tab ${activeTab === 'loans' ? 'active' : ''}" data-tab="loans">Loans${loanDueCount() ? ' !' : ''}</div>` : ''}
 <div class="tbp-tab ${activeTab === 'daily' ? 'active' : ''}" data-tab="daily">Daily</div>
 <div class="tbp-tab ${activeTab === 'batch' ? 'active' : ''}" data-tab="batch">${batchFeatureEnabled ? 'Batch' : 'Stats'}</div>
@@ -4576,6 +4584,7 @@ ${showDebug ? `<div class="tbp-tab ${activeTab === 'debug' ? 'active' : ''}" dat
 const body = document.getElementById('tbp-body');
 if (activeTab === 'open') renderOpen(body);
 if (activeTab === 'goals') renderGoals(body);
+if (activeTab === 'budget') renderBudget(body);
 if (activeTab === 'loans') renderLoans(body);
 if (activeTab === 'daily') renderDaily(body);
 if (activeTab === 'batch') {
@@ -4586,6 +4595,119 @@ if (activeTab === 'debug') renderDebug(body);
 if (activeTab === 'settings') renderSettings(body);
 attachEvents();
 updateFootballOddsChangeStrip();
+}
+function budgetDayKey(timestamp = Date.now()) {
+const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(timestamp));
+const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
+return `${fields.year}-${fields.month}-${fields.day}`;
+}
+function budgetDayStart(day) {
+const utc = Date.parse(`${day}T00:00:00Z`);
+const hour = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' });
+for (let offset = 0; offset < 9; offset++) {
+const time = utc + offset * 3600000;
+if (budgetDayKey(time) === day && Number(hour.format(new Date(time))) === 0) return time / 1000;
+}
+throw new Error('Could not determine Eastern midnight.');
+}
+function budgetPortfolio(owned, market) {
+if (!Array.isArray(owned?.stocks) || !Array.isArray(market?.stocks)) throw new Error('Torn returned an unreadable stock portfolio.');
+const quotes = new Map(market.stocks.map(stock => [String(stock.id), stock]));
+return owned.stocks.filter(stock => Number(stock.shares) > 0).map(stock => {
+const quote = quotes.get(String(stock.id));
+const price = Number(quote?.market?.price);
+if (!quote || !Number.isFinite(price) || price <= 0) throw new Error(`No valid price returned for stock ${stock.id}.`);
+return { id: String(stock.id), name: quote.name, acronym: quote.acronym, shares: Number(stock.shares), price, value: Number(stock.shares) * price };
+}).sort((a, b) => b.value - a.value);
+}
+function calculateBudgetDay(logs, day) {
+const totals = { spent: 0, won: 0, lost: 0, refunded: 0, bets: 0, net: 0 };
+const seen = new Set();
+for (const log of logs) {
+if (seen.has(String(log.id)) || budgetDayKey(Number(log.timestamp) * 1000) !== day) continue;
+seen.add(String(log.id));
+const type = classifyLog(log), stake = getBetAmount(log);
+if (type === 'placed') { totals.spent += stake; totals.bets++; }
+if (type === 'win') totals.won += (getWinnings(log) || stake) - stake;
+if (type === 'loss') totals.lost += stake;
+if (type === 'refund') totals.refunded += stake;
+}
+totals.net = totals.won - totals.lost;
+return totals;
+}
+async function requestBudgetStocks(path) {
+await acquireTornApiRequestSlot();
+const url = `https://api.torn.com/v2/${path}?comment=BookieBudget`;
+const pdaUrl = `${url}&key=${encodeURIComponent(apiKey)}`;
+if (typeof window.flutter_inappwebview?.callHandler === 'function') return validateTrainingApiResponse(decodeTrainingApiResponse(await window.flutter_inappwebview.callHandler('PDA_httpGet', pdaUrl, {})));
+if (typeof window.PDA_httpGet === 'function') return validateTrainingApiResponse(decodeTrainingApiResponse(await window.PDA_httpGet(pdaUrl, {})));
+return new Promise((resolve, reject) => GM_xmlhttpRequest({ method: 'GET', url, headers: { Authorization: `ApiKey ${apiKey}` }, timeout: 15000,
+onload: response => { try { resolve(validateTrainingApiResponse(decodeTrainingApiResponse(response), response.status)); } catch (error) { reject(error); } },
+onerror: () => reject(new Error('Could not reach Torn stocks API.')),
+ontimeout: () => reject(new Error('Stock request timed out.'))
+}));
+}
+async function recalculateBudget() {
+if (budgetLoading) return;
+if (!apiKey) { budgetError = 'Add a Bookie API key with user stocks, user log (Bookie), and torn stocks access in Settings.'; render(); return; }
+budgetLoading = true;
+budgetError = '';
+render();
+try {
+const day = budgetDayKey();
+const [owned, market] = await Promise.all([requestBudgetStocks('user/stocks'), requestBudgetStocks('torn/stocks')]);
+const holdings = budgetPortfolio(owned, market);
+const chosen = budgetSelection === 'auto' ? holdings[0] : holdings.find(stock => stock.id === budgetSelection);
+if (!chosen) throw new Error(holdings.length ? 'Selected stock is no longer held. Choose Auto or another stock.' : 'No owned stocks returned.');
+const from = budgetDayStart(day), toNow = Math.floor(Date.now() / 1000);
+let to = toNow, complete = false;
+const logs = new Map();
+for (let page = 0; page < 10; page++) {
+const result = await requestLogPage(from, to);
+if (result.error) throw new Error(String(result.error));
+const rows = result.logs.filter(log => Number(log.timestamp) >= from && Number(log.timestamp) <= toNow);
+rows.forEach(log => logs.set(String(log.id), log));
+if (!rows.length || rows.length < 100 || Math.min(...rows.map(log => Number(log.timestamp))) <= from) { complete = true; break; }
+to = Math.min(...rows.map(log => Number(log.timestamp))) - 1;
+await delay(API_PAGE_DELAY_MS);
+}
+if (!complete) throw new Error('Today exceeds the 10-page safety limit. Budget spending may be incomplete; no new allowance saved.');
+if (day !== budgetDayKey()) throw new Error('Midnight passed during refresh. Recalculate for the new day.');
+const merged = new Map(rawLogs.map(log => [String(log.id), log]));
+logs.forEach((log, id) => merged.set(id, log));
+rawLogs = [...merged.values()].sort((a, b) => b.timestamp - a.timestamp);
+await storeCachedLogs([...logs.values()]);
+buildBookieData();
+const next = { day, selection: budgetSelection, holdings, selectedId: chosen.id, value: chosen.value, allowance: Math.floor(chosen.value * 0.1), calculatedAt: Date.now(), logThrough: toNow };
+localStorage.setItem('tbp_budget_cache', JSON.stringify(next));
+budgetData = next;
+} catch (error) { budgetError = String(error?.message || error); }
+finally { budgetLoading = false; render(); }
+}
+function renderBudget(body) {
+const day = budgetDayKey();
+const valid = budgetData?.day === day && budgetData?.selection === budgetSelection;
+const totals = calculateBudgetDay(rawLogs, day);
+const selected = budgetData?.holdings?.find(stock => stock.id === budgetData.selectedId);
+const remaining = valid ? Math.max(0, budgetData.allowance - totals.spent) : 0;
+body.innerHTML = `<div class="tbp-card"><strong>Daily betting budget · ${day}</strong><div class="tbp-muted" style="margin-top:5px;">Resets at midnight Eastern (New York). The allowance is 10% of the selected holding's market value, before any stock-sale fee. Winnings/refunds do not refill it.</div><select class="tbp-select" id="tbp-budget-stock" ${budgetLoading ? 'disabled' : ''}><option value="auto" ${budgetSelection === 'auto' ? 'selected' : ''}>Auto · largest holding</option>${(budgetData?.holdings || []).map(stock => `<option value="${escapeHtml(stock.id)}" ${budgetSelection === stock.id ? 'selected' : ''}>${escapeHtml(stock.acronym || stock.name)} · ${money(stock.value)}</option>`).join('')}</select>${valid ? `<div class="tbp-row"><span>Selected stock</span><strong>${escapeHtml(selected?.name || budgetData.selectedId)}</strong></div><div class="tbp-row"><span>Holding value at calculation</span><strong>${money(budgetData.value)}</strong></div><div class="tbp-row"><span>10% allowance today</span><strong class="tbp-blue">${money(budgetData.allowance)}</strong></div><div class="tbp-row"><span>Left to spend</span><strong class="${totals.spent > budgetData.allowance ? 'tbp-loss' : 'tbp-win'}">${money(remaining)}</strong></div>${totals.spent > budgetData.allowance ? `<div class="tbp-loss">Over budget by ${money(totals.spent - budgetData.allowance)}</div>` : ''}<div class="tbp-muted" style="margin-top:5px;">Allowance fixed until midnight or Recalculate. Calculated ${escapeHtml(new Date(budgetData.calculatedAt).toLocaleString())}.</div>` : '<div class="tbp-muted">No current allowance for this day/selection. Recalculate to fetch your portfolio and today\'s bets.</div>'}</div><div class="tbp-card"><div class="tbp-row"><span>Spent today · stakes placed</span><strong>${money(totals.spent)} · ${totals.bets} bets</strong></div><div class="tbp-row"><span>Won · settled profit</span><strong class="tbp-win">${money(totals.won)}</strong></div><div class="tbp-row"><span>Lost · settled stakes</span><strong class="tbp-loss">${money(totals.lost)}</strong></div><div class="tbp-row"><span>Refunded</span><strong>${money(totals.refunded)}</strong></div><div class="tbp-row"><span>Daily net</span><strong class="${totals.net >= 0 ? 'tbp-win' : 'tbp-loss'}">${money(totals.net)}</strong></div><div class="tbp-muted">Results are settled today, including bets placed earlier. Spending is based on placed timestamps. Uses cached logs; Recalculate refreshes today without your Daily date/page filters.</div></div><div class="tbp-card"><strong>Open bets · cached</strong><div class="tbp-row"><span>${openBets.length} open bets</span><strong>${money(openBets.reduce((sum, bet) => sum + bet.stake, 0))} stake</strong></div>${openBets.map(bet => `<div class="tbp-row"><span>${escapeHtml(bet.fixture?.matchTitle || bet.fixture?.homeTeam || 'Uncaptured bet')} · x${num(bet.odds)}</span><strong>${money(bet.stake)}</strong></div>`).join('')}<div class="tbp-muted">Open-bet list uses existing Bookie capture/cache and may need My Bets capture or a Full Rescan. It can include bets from earlier days; do not subtract it again from today's spending.</div></div>${budgetError ? `<div class="tbp-card tbp-loss">${escapeHtml(budgetError)}</div>` : ''}<button class="tbp-btn tbp-btn-primary" id="tbp-budget-recalculate" style="width:100%;" ${budgetLoading ? 'disabled' : ''}>${budgetLoading ? 'Recalculating…' : 'Recalculate · refresh portfolio and today'}</button><div class="tbp-muted" style="margin-top:6px;">At least two stock API calls plus Bookie log pages, under the shared rate cap. No stock sales or bets are placed.</div>`;
+if (!valid && !budgetLoading && !budgetError) setTimeout(recalculateBudget, 0);
+}
+function startBudgetDayRollover() {
+let displayedDay = budgetDayKey();
+const check = () => {
+if (document.visibilityState !== 'visible') return;
+const day = budgetDayKey();
+if (day === displayedDay) return;
+displayedDay = day;
+budgetError = '';
+if (budgetFeatureEnabled && activeTab === 'budget' && !isMinimized) render();
+};
+// Local clock check only. API refresh occurs only through the active
+// Budget view, never by polling a hidden page at midnight.
+setInterval(check, 30000);
+document.addEventListener('visibilitychange', check);
+window.addEventListener('focus', check);
 }
 function goalsMonthBoundary(offset = 0) {
 const now = new Date();
@@ -5334,6 +5456,7 @@ odds: { label: 'Odds observations', keys: ['tbp_football_odds_history'], note: '
 scores: { label: 'Scores and API fixture matches', keys: ['tbp_football_score_date_cache', 'tbp_football_score_matches', 'tbp_football_auto_score_audit'], note: 'Clears cached scores and provider matches. Later score checks will need fresh API requests. Usage counters and the 10-minute cycle are preserved.' },
 goals: { label: 'Goals and ranked-war results', keys: ['tbp_goals_cache', 'tbp_goals_war_report_cache', 'tbp_goals_daily_boundaries'], note: 'Clears downloaded goal/calendar/war results, not your targets. Reopening Goals can make fresh API requests.' },
 assistants: { label: 'Training and Chain results', keys: ['tbp_training_assistant_cache', 'tbp_chain_assistant_report_cache'], note: 'Clears downloaded gym/perk and chain results. Assistant settings and API keys are retained.' },
+budget: { label: 'Daily budget snapshot', keys: ['tbp_budget_cache'], note: 'Clears the cached portfolio and allowance snapshot. Stock preference and Bookie logs remain. Reopening Budget recalculates the 10% allowance from fresh stock values.' },
 bookmarks: { label: 'Saved game bookmarks', keys: ['tbp_football_bookmarks'], note: 'Permanently removes all saved stars on this device, including the database copy. Does not remove captured bets or loan records.' }
 };
 }
@@ -5365,7 +5488,7 @@ body.innerHTML = `
 <summary style="font-weight:bold; cursor:pointer;">Bookie API</summary>
 <label class="tbp-muted" style="display:block; margin-top:9px;">TORN API KEY</label>
 <input type="password" id="tbp-api-key" class="tbp-input" value="${escapeHtml(apiKey)}" placeholder="Torn API key">
-<div class="tbp-muted" style="margin-bottom:9px;">Privacy: Torn API keys and returned Bookie/Goals/Chain/Training data are stored only in this browser/PDA and are not shared. The key is used only for the features shown here. Limited or matching Custom selections are recommended; faction attack totals additionally require your Torn role's Faction API Access. This script caps its combined Torn API traffic at 60 requests per rolling minute, leaving headroom for the auction importer, Torn PDA, and other tools using your keys.</div>
+<div class="tbp-muted" style="margin-bottom:9px;">Privacy: Torn API keys and returned Bookie/Budget/Goals/Chain/Training data are stored only in this browser/PDA and are not shared. The key is used only for the features shown here. Limited or matching Custom selections are recommended; faction attack totals additionally require your Torn role's Faction API Access. This script caps its combined Torn API traffic at 60 requests per rolling minute, leaving headroom for the auction importer, Torn PDA, and other tools using your keys.</div>
 <label class="tbp-muted">SCAN MODE</label>
 <select id="tbp-scan-mode" class="tbp-select">
 <option value="both" ${scanMode === 'both' ? 'selected' : ''}>Date + page limit</option>
@@ -5402,6 +5525,8 @@ body.innerHTML = `
 <summary style="font-weight:bold; cursor:pointer;">Tabs</summary>
 <div class="tbp-row"><span>Show Open tab</span><input type="checkbox" id="tbp-open-tab-enabled" ${openTabEnabled ? 'checked' : ''}></div>
 <div class="tbp-row"><span>Enable Goals tab</span><input type="checkbox" id="tbp-goals-feature-enabled" ${goalsFeatureEnabled ? 'checked' : ''}></div>
+<div class="tbp-row"><span>Enable Budget tab</span><input type="checkbox" id="tbp-budget-enabled" ${budgetFeatureEnabled ? 'checked' : ''}></div>
+<div class="tbp-muted">Budget uses the Bookie API key for user stocks, public torn stocks, and Bookie logs. Portfolio/budget data stay on this device. Limited or matching Custom access is required.</div>
 <div class="tbp-row"><span>Enable Loans tab</span><input type="checkbox" id="tbp-loan-feature-enabled" ${loanFeatureEnabled ? 'checked' : ''}></div>
 <div class="tbp-row"><span>Use Batch instead of Stats</span><input type="checkbox" id="tbp-batch-feature-enabled" ${batchFeatureEnabled ? 'checked' : ''}></div>
 <div class="tbp-row"><span>Show Debug</span><input type="checkbox" id="tbp-show-debug" ${showDebug ? 'checked' : ''}></div>
@@ -5937,6 +6062,15 @@ MAX_API_PAGES_PER_SCAN
 saveData();
 }
 function attachEvents() {
+const budgetStock = document.getElementById('tbp-budget-stock');
+if (budgetStock) budgetStock.onchange = () => {
+budgetSelection = budgetStock.value;
+localStorage.setItem('tbp_budget_stock', budgetSelection);
+budgetError = '';
+recalculateBudget();
+};
+const budgetRefresh = document.getElementById('tbp-budget-recalculate');
+if (budgetRefresh) budgetRefresh.onclick = recalculateBudget;
 ['tbp-scan-mode', 'tbp-scan-start-date', 'tbp-max-pages'].forEach(id => {
 const input = document.getElementById(id);
 if (input) input.onchange = captureVisibleScanSettings;
@@ -6365,6 +6499,7 @@ batchFeatureEnabled = document.getElementById('tbp-batch-feature-enabled').check
 loanFeatureEnabled = document.getElementById('tbp-loan-feature-enabled').checked;
 openTabEnabled = document.getElementById('tbp-open-tab-enabled').checked;
 goalsFeatureEnabled = document.getElementById('tbp-goals-feature-enabled').checked;
+budgetFeatureEnabled = document.getElementById('tbp-budget-enabled').checked;
 goalsApiKey = document.getElementById('tbp-goals-api-key').value.trim();
 goalsTargets = {
 xanax: Math.max(0, Math.floor(Number(document.getElementById('tbp-goal-xanax').value || 0))),
@@ -7856,6 +7991,7 @@ render();
 hydrateFromCache();
 initializeFootballBookmarkStorage();
 startStockCashAssistant();
+startBudgetDayRollover();
 scheduleMyBetsSnapshotCapture();
 startVisibleFootballResultCapture();
 startFootballDisplayClock();
