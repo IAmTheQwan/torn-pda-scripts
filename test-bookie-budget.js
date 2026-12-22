@@ -30,4 +30,16 @@ assert.equal(context.calculateBudgetFunds(60000000, { net: 7000000 }, [{ stake: 
 assert.equal(context.calculateBudgetFunds(60000000, { net: -10000000 }, []).available, 50000000);
 assert.equal(context.calculateBudgetFunds(60000000, { net: -10000000 }, [{ stake: 55000000 }]).overBudget, 5000000);
 assert.equal(context.calculateBudgetFunds(60000000, { net: 7000000, spent: 60000000 }, []).available, 67000000, 'Settled stakes can be reused without subtracting turnover twice');
+const dueStart = source.indexOf('    function budgetActivityDue');
+const dueEnd = source.indexOf('    async function refreshBudgetActivity', dueStart);
+vm.runInContext(`const BUDGET_ACTIVITY_INTERVAL_MS = 300000;\n${source.slice(dueStart, dueEnd)}`, context);
+assert.equal(context.budgetActivityDue(1000000, 999999, 0), false, 'A failed attempt must still throttle');
+assert.equal(context.budgetActivityDue(1000000, 700000, 0), true);
+assert.equal(context.budgetActivityDue(1000000, 0, 999999), false, 'Recalculation starts the same cooldown');
+const refresh = source.slice(dueEnd, source.indexOf('    function renderBudget', dueEnd));
+assert(!refresh.includes('requestBudgetStocks('), 'Activity refresh must not refetch stocks or reset the allowance');
+assert(refresh.includes('page < 3'));
+assert(refresh.includes("document.visibilityState !== 'visible'"));
+assert(refresh.includes('localStorage.setItem(\'tbp_budget_activity_attempt_at\''));
+assert(refresh.includes('budgetData = { ...snapshot, logThrough: through, activityUpdatedAt: Date.now() }'));
 console.log('Budget timezone, holdings, daily accounting and snapshot checks passed.');

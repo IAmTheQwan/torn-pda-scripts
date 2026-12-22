@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.32
+// @version      1.24.33
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -36,6 +36,8 @@ let budgetSelection = localStorage.getItem('tbp_budget_stock') || 'auto';
 let budgetData = (() => { try { return JSON.parse(localStorage.getItem('tbp_budget_cache') || 'null'); } catch { return null; } })();
 let budgetLoading = false;
 let budgetError = '';
+let budgetAutoRefresh = JSON.parse(localStorage.getItem('tbp_budget_auto_refresh') ?? 'true');
+const BUDGET_ACTIVITY_INTERVAL_MS = 5 * 60 * 1000;
 let goalsApiKey = localStorage.getItem('tbp_goals_api_key') || '';
 let goalsTargets = (() => {
 try {
@@ -114,7 +116,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.32';
+const SCRIPT_VERSION = '1.24.33';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -370,6 +372,7 @@ localStorage.setItem('tbp_active_tab', activeTab);
 localStorage.setItem('tbp_open_tab_enabled', JSON.stringify(openTabEnabled));
 localStorage.setItem('tbp_goals_feature_enabled', JSON.stringify(goalsFeatureEnabled));
 localStorage.setItem('tbp_budget_enabled', JSON.stringify(budgetFeatureEnabled));
+localStorage.setItem('tbp_budget_auto_refresh', JSON.stringify(budgetAutoRefresh));
 localStorage.setItem('tbp_goals_api_key', goalsApiKey);
 localStorage.setItem('tbp_goals_targets', JSON.stringify(goalsTargets));
 localStorage.setItem('tbp_minimized', JSON.stringify(isMinimized));
@@ -4691,6 +4694,54 @@ budgetData = next;
 } catch (error) { budgetError = String(error?.message || error); }
 finally { budgetLoading = false; render(); }
 }
+function budgetActivityDue(now, lastAttempt, lastSuccess) {
+return now - Math.max(Number(lastAttempt || 0), Number(lastSuccess || 0)) >= BUDGET_ACTIVITY_INTERVAL_MS;
+}
+async function refreshBudgetActivity(manual = false) {
+if (budgetLoading || !budgetFeatureEnabled || !apiKey) return;
+if (!manual && (!budgetAutoRefresh || activeTab !== 'budget' || isMinimized || document.visibilityState !== 'visible')) return;
+const day = budgetDayKey();
+if (budgetData?.day !== day || budgetData?.selection !== budgetSelection) return;
+const lastAttempt = Number(localStorage.getItem('tbp_budget_activity_attempt_at') || 0);
+const lastSuccess = Math.max(Number(budgetData.activityUpdatedAt || 0), Number(budgetData.calculatedAt || 0));
+if (!budgetActivityDue(Date.now(), lastAttempt, lastSuccess)) {
+if (manual) { budgetError = 'Activity refresh is limited to once every 5 minutes. The starting budget has not changed.'; render(); }
+return;
+}
+// Record attempts (not only successes) before sending requests. Errors,
+// tab switching and reloading must not bypass the refresh interval.
+localStorage.setItem('tbp_budget_activity_attempt_at', String(Date.now()));
+budgetLoading = true;
+budgetError = '';
+const snapshot = budgetData;
+render();
+try {
+const from = Math.max(budgetDayStart(day), Number(snapshot.logThrough || 0) - 1);
+const through = Math.floor(Date.now() / 1000);
+let to = through, complete = false;
+const incoming = new Map();
+for (let page = 0; page < 3; page++) {
+if (!manual && (activeTab !== 'budget' || isMinimized || document.visibilityState !== 'visible')) throw new Error('Activity refresh paused while Budget is not visible.');
+const result = await requestLogPage(from, to);
+if (result.error) throw new Error(String(result.error));
+const rows = result.logs.filter(log => Number(log.timestamp) >= from && Number(log.timestamp) <= through);
+rows.forEach(log => incoming.set(String(log.id), log));
+if (!rows.length || rows.length < 100 || Math.min(...rows.map(log => Number(log.timestamp))) <= from) { complete = true; break; }
+to = Math.min(...rows.map(log => Number(log.timestamp))) - 1;
+await delay(API_PAGE_DELAY_MS);
+}
+if (!complete) throw new Error('Activity exceeds the 3-page refresh cap. Use Recalculate to catch up; automatic retries remain limited to 5 minutes.');
+if (day !== budgetDayKey() || budgetData !== snapshot) throw new Error('Budget day changed during refresh. Refresh the new day.');
+await storeCachedLogs([...incoming.values()]);
+const merged = new Map(rawLogs.map(log => [String(log.id), log]));
+incoming.forEach((log, id) => merged.set(id, log));
+rawLogs = [...merged.values()].sort((a, b) => b.timestamp - a.timestamp);
+buildBookieData();
+budgetData = { ...snapshot, logThrough: through, activityUpdatedAt: Date.now() };
+localStorage.setItem('tbp_budget_cache', JSON.stringify(budgetData));
+} catch (error) { budgetError = String(error?.message || error); }
+finally { budgetLoading = false; render(); }
+}
 function renderBudget(body) {
 const day = budgetDayKey();
 const valid = budgetData?.day === day && budgetData?.selection === budgetSelection;
@@ -4729,15 +4780,19 @@ ${openBets.map(bet => `<div class="tbp-row"><span>${escapeHtml(bet.fixture?.matc
 <div class="tbp-muted">All known open stakes, including earlier days, are reserved conservatively. Missing/stale open bets can make available funds inaccurate; capture My Bets or rescan if needed.</div>
 </div>
 ${budgetError ? `<div class="tbp-card tbp-loss">${escapeHtml(budgetError)}</div>` : ''}
-<button class="tbp-btn tbp-btn-primary" id="tbp-budget-recalculate" style="width:100%;" ${budgetLoading ? 'disabled' : ''}>${budgetLoading ? 'Recalculating…' : 'Recalculate · refresh portfolio and today'}</button>
+<div class="tbp-card tbp-muted">Auto activity: ${budgetAutoRefresh ? 'every 5 minutes while Budget is open and visible' : 'off'}. At most 3 log requests per activity refresh. Errors also wait 5 minutes. Starting allowance is unchanged.<br>Activity checked: ${budgetData?.activityUpdatedAt || budgetData?.calculatedAt ? escapeHtml(new Date(budgetData.activityUpdatedAt || budgetData.calculatedAt).toLocaleString()) : 'Not yet'}.</div>
+<button class="tbp-btn tbp-btn-primary" id="tbp-budget-activity" style="width:100%; margin-bottom:7px;" ${budgetLoading ? 'disabled' : ''}>${budgetLoading ? 'Updating…' : 'Refresh betting activity · 5-minute limit'}</button>
+<button class="tbp-btn" id="tbp-budget-recalculate" style="width:100%;" ${budgetLoading ? 'disabled' : ''}>Recalculate starting budget · refresh stocks</button>
 <div class="tbp-muted" style="margin-top:6px;">Tracker only: does not block Torn betting controls or other devices. No bets or stock sales are placed. API requests share the existing rate cap.</div>`;
-if (!valid && !budgetLoading && !budgetError) setTimeout(recalculateBudget, 0);
+if (!valid && !budgetLoading && !budgetError && !isMinimized && document.visibilityState === 'visible') setTimeout(recalculateBudget, 0);
+if (valid && budgetAutoRefresh && !budgetLoading) setTimeout(() => refreshBudgetActivity(), 0);
 }
 function startBudgetDayRollover() {
 let displayedDay = budgetDayKey();
 const check = () => {
 if (document.visibilityState !== 'visible') return;
 const day = budgetDayKey();
+if (budgetFeatureEnabled && activeTab === 'budget' && !isMinimized && day === displayedDay) refreshBudgetActivity();
 if (day === displayedDay) return;
 displayedDay = day;
 budgetError = '';
@@ -5566,6 +5621,7 @@ body.innerHTML = `
 <div class="tbp-row"><span>Show Open tab</span><input type="checkbox" id="tbp-open-tab-enabled" ${openTabEnabled ? 'checked' : ''}></div>
 <div class="tbp-row"><span>Enable Goals tab</span><input type="checkbox" id="tbp-goals-feature-enabled" ${goalsFeatureEnabled ? 'checked' : ''}></div>
 <div class="tbp-row"><span>Enable Budget tab</span><input type="checkbox" id="tbp-budget-enabled" ${budgetFeatureEnabled ? 'checked' : ''}></div>
+<div class="tbp-row"><span>Budget activity auto-refresh · 5 min</span><input type="checkbox" id="tbp-budget-auto-refresh" ${budgetAutoRefresh ? 'checked' : ''}></div>
 <div class="tbp-muted">Budget uses the Bookie API key for user stocks, public torn stocks, and Bookie logs. Portfolio/budget data stay on this device. Limited or matching Custom access is required.</div>
 <div class="tbp-row"><span>Enable Loans tab</span><input type="checkbox" id="tbp-loan-feature-enabled" ${loanFeatureEnabled ? 'checked' : ''}></div>
 <div class="tbp-row"><span>Use Batch instead of Stats</span><input type="checkbox" id="tbp-batch-feature-enabled" ${batchFeatureEnabled ? 'checked' : ''}></div>
@@ -6111,6 +6167,8 @@ recalculateBudget();
 };
 const budgetRefresh = document.getElementById('tbp-budget-recalculate');
 if (budgetRefresh) budgetRefresh.onclick = recalculateBudget;
+const budgetActivity = document.getElementById('tbp-budget-activity');
+if (budgetActivity) budgetActivity.onclick = () => refreshBudgetActivity(true);
 ['tbp-scan-mode', 'tbp-scan-start-date', 'tbp-max-pages'].forEach(id => {
 const input = document.getElementById(id);
 if (input) input.onchange = captureVisibleScanSettings;
@@ -6540,6 +6598,7 @@ loanFeatureEnabled = document.getElementById('tbp-loan-feature-enabled').checked
 openTabEnabled = document.getElementById('tbp-open-tab-enabled').checked;
 goalsFeatureEnabled = document.getElementById('tbp-goals-feature-enabled').checked;
 budgetFeatureEnabled = document.getElementById('tbp-budget-enabled').checked;
+budgetAutoRefresh = document.getElementById('tbp-budget-auto-refresh').checked;
 goalsApiKey = document.getElementById('tbp-goals-api-key').value.trim();
 goalsTargets = {
 xanax: Math.max(0, Math.floor(Number(document.getElementById('tbp-goal-xanax').value || 0))),
