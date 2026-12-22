@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.36
+// @version      1.24.37
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -119,7 +119,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.36';
+const SCRIPT_VERSION = '1.24.37';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -4691,12 +4691,13 @@ if (type === 'refund') totals.refunded += stake;
 totals.net = totals.won - totals.lost;
 return totals;
 }
-function calculateBudgetOpenBets(logs) {
+function calculateBudgetOpenBets(logs, day = budgetDayKey()) {
 const pending = [];
 const seen = new Set();
-// Unlike the legacy Open view, budget exposure must not stop at a
-// deposit/withdrawal or an arbitrary gap between bet clusters.
+// Budget reserves today's stakes only. Incomplete historical logs are
+// not proof that an old placement is still open.
 for (const log of [...logs].sort((a, b) => Number(a.timestamp) - Number(b.timestamp))) {
+if (budgetDayKey(Number(log.timestamp) * 1000) !== day) continue;
 if (seen.has(String(log.id))) continue;
 seen.add(String(log.id));
 const type = classifyLog(log);
@@ -4704,11 +4705,15 @@ const key = getSelectionKey(log);
 const stake = getBetAmount(log);
 if (type === 'placed' && stake > 0) {
 pending.push({ id: log.id, key, stake, odds: getOdds(log), timestamp: log.timestamp });
-} else if (key && ['win', 'loss', 'refund'].includes(type)) {
-const candidates = pending.map((bet, index) => ({ bet, index })).filter(({ bet }) => bet.key === key && (stake <= 0 || Math.abs(bet.stake - stake) < 1));
+} else if (['win', 'loss', 'refund'].includes(type)) {
+const candidates = pending.map((bet, index) => ({ bet, index })).filter(({ bet }) => key && bet.key === key && (stake <= 0 || Math.abs(bet.stake - stake) < 1));
 // With no stake in the settlement, only release unambiguous
 // exposure. A missing identifier must never free unrelated bets.
 if (candidates.length && (stake > 0 || candidates.length === 1)) pending.splice(candidates[0].index, 1);
+else if (!key && stake > 0) {
+const amountMatches = pending.map((bet, index) => ({ bet, index })).filter(({ bet }) => Math.abs(bet.stake - stake) < 1);
+if (amountMatches.length === 1) pending.splice(amountMatches[0].index, 1);
+}
 }
 }
 return pending.sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
@@ -4827,7 +4832,7 @@ const day = budgetDayKey();
 const valid = budgetData?.day === day && budgetData?.selection === budgetSelection;
 const totals = calculateBudgetDay(rawLogs, day);
 const selected = budgetData?.holdings?.find(stock => stock.id === budgetData.selectedId);
-const budgetOpen = calculateBudgetOpenBets(rawLogs).map(bet => ({ ...bet, fixture: findFixtureForOpenBet({ ...bet, timestamp: bet.timestamp }, bet.stake, bet.odds) }));
+const budgetOpen = calculateBudgetOpenBets(rawLogs, day).map(bet => ({ ...bet, fixture: findFixtureForOpenBet({ ...bet, timestamp: bet.timestamp }, bet.stake, bet.odds) }));
 const funds = calculateBudgetFunds(valid ? budgetData.allowance : 0, totals, budgetOpen);
 body.innerHTML = `
 <div class="tbp-card"><strong>Daily betting budget · ${day}</strong>
@@ -4841,7 +4846,7 @@ ${valid ? `
 <div class="tbp-row"><span>Starting · 10%</span><strong class="tbp-blue">${money(funds.base)}</strong></div>
 <div class="tbp-row"><span>Daily net</span><strong class="${totals.net >= 0 ? 'tbp-win' : 'tbp-loss'}">${money(totals.net)}</strong></div>
 <div class="tbp-row"><span>Daily budget</span><strong class="tbp-blue">${money(funds.adjusted)}</strong></div>
-<div class="tbp-row"><span>In open bets</span><strong>${money(funds.reserved)}</strong></div>
+<div class="tbp-row"><span>In today's open bets</span><strong>${money(funds.reserved)}</strong></div>
 <div class="tbp-row"><span>Available</span><strong class="${funds.overBudget ? 'tbp-loss' : 'tbp-win'}">${money(funds.available)}</strong></div>
 ${funds.overBudget ? `<div class="tbp-loss">Over budget: ${money(funds.overBudget)}</div>` : ''}
 ` : '<div class="tbp-muted">Recalculate to load budget.</div>'}
@@ -4852,7 +4857,7 @@ ${funds.overBudget ? `<div class="tbp-loss">Over budget: ${money(funds.overBudge
 <div class="tbp-row"><span>Lost</span><strong class="tbp-loss">${money(totals.lost)}</strong></div>
 <div class="tbp-row"><span>Refunded</span><strong>${money(totals.refunded)}</strong></div>
 </div>
-<div class="tbp-card"><strong>Open bets</strong>
+<div class="tbp-card"><strong>Today's open bets</strong>
 <div class="tbp-row"><span>${budgetOpen.length} open bets</span><strong>${money(funds.reserved)} stake</strong></div>
 ${budgetOpen.map(bet => `<div class="tbp-row"><span>${escapeHtml(bet.fixture?.matchTitle || bet.fixture?.homeTeam || 'Uncaptured bet')} · x${num(bet.odds)}</span><strong>${money(bet.stake)}</strong></div>`).join('')}
 </div>
