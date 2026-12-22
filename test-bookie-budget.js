@@ -25,4 +25,9 @@ assert.deepStrictEqual(JSON.parse(JSON.stringify(totals)), { spent: 100, won: 30
 assert(source.includes('budgetData?.day === day && budgetData?.selection === budgetSelection'));
 assert(source.includes("requestBudgetStocks('user/stocks')"));
 assert(source.includes("requestBudgetStocks('torn/stocks')"));
+assert.equal(context.calculateBudgetFunds(60000000, { net: 7000000 }, []).adjusted, 67000000);
+assert.equal(context.calculateBudgetFunds(60000000, { net: 7000000 }, [{ stake: 20000000 }]).available, 47000000);
+assert.equal(context.calculateBudgetFunds(60000000, { net: -10000000 }, []).available, 50000000);
+assert.equal(context.calculateBudgetFunds(60000000, { net: -10000000 }, [{ stake: 55000000 }]).overBudget, 5000000);
+assert.equal(context.calculateBudgetFunds(60000000, { net: 7000000, spent: 60000000 }, []).available, 67000000, 'Settled stakes can be reused without subtracting turnover twice');
 console.log('Budget timezone, holdings, daily accounting and snapshot checks passed.');
