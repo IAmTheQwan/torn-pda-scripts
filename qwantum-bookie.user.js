@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Torn PDA Bookie Panel
-// @version      1.24.37
+// @version      1.24.38
 // @description  Torn PDA Bookie, Chain Report, and Training assistants
 // @author       TheQwan
 // @match        https://www.torn.com/*
@@ -119,7 +119,7 @@ return { version: 2, entries: {} };
 }
 })();
 const CACHE_DB_NAME = 'tbp_bookie_history';
-const SCRIPT_VERSION = '1.24.37';
+const SCRIPT_VERSION = '1.24.38';
 const CACHE_DB_VERSION = 1;
 const CACHE_STORE_NAME = 'logs';
 const MAX_API_PAGES_PER_SCAN = 50;
@@ -7975,6 +7975,11 @@ if (!/^\d*(?:\.\d{0,2})?$/.test(cleaned)) return value;
 const [whole, fraction] = cleaned.split('.');
 return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction === undefined ? '' : `.${fraction}`);
 }
+function stockCashPresetAmount(preset, shares, price) {
+if (preset !== '10%') return stockCashNumber(preset);
+if (!Number.isSafeInteger(shares) || shares <= 0 || !Number.isFinite(price) || price <= 0) return NaN;
+return Math.floor(shares * price * 0.999 * 0.1 * 100) / 100;
+}
 function findStockSellControls(prompt) {
 const sellBlock = prompt.closest('[class*="sellBlock"]');
 const sellInput = sellBlock?.querySelector('input.input-money:not([type="hidden"]):not(.tm-input-cash)');
@@ -8071,6 +8076,29 @@ box.className = 'tbp-stock-cash';
 box.style.cssText = 'display:block!important; position:relative!important; float:none!important; height:auto!important; box-sizing:border-box; width:calc(100% - 16px); padding:12px; margin:10px 8px; border:1px solid #4285a5; border-radius:7px; background:#202b30; color:#eee; font:12px Arial,sans-serif; clear:both; overflow:hidden;';
 box.innerHTML = '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;"><strong>Cash withdrawal calculator</strong><button type="button" data-cash-close aria-label="Close cash calculator" style="background:transparent; border:0; color:white; font-size:22px; padding:4px 10px;">×</button></div><div data-cash-body><label style="display:block; margin:6px 0;">Cash to receive (after 0.1% fee)</label><input class="tbp-stock-cash-input" type="text" inputmode="decimal" placeholder="10,000,000" style="box-sizing:border-box; width:100%; padding:9px; color:#fff; background:#161616; border:1px solid #777; border-radius:4px;"><div class="tbp-stock-cash-preview" style="display:block; position:static; margin:7px 0; line-height:1.5; white-space:normal;">Enter cash, then use the calculated shares. You still sell manually.</div><button type="button" data-cash-apply style="display:block; width:100%; padding:10px; border:0; border-radius:4px; background:#287db2; color:white;">Use this share amount</button><button type="button" data-cash-all style="display:block; width:100%; margin-top:7px; padding:10px; border:1px solid #888; border-radius:4px; background:#343c42; color:white;">Withdraw all · fill shares only</button></div>';
 const cashInput = box.querySelector('input');
+const presets = document.createElement('div');
+presets.style.cssText = 'display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin:8px 0;';
+[['5m', '5000000'], ['7.5m', '7500000'], ['10m', '10000000'], ['25m', '25000000'], ['50m', '50000000'], ['100m', '100000000'], ['10%', '10%']].forEach(([label, amount]) => {
+const button = document.createElement('button');
+button.type = 'button';
+button.textContent = label;
+button.dataset.cashPreset = amount;
+button.style.cssText = 'display:block; min-width:0; min-height:34px; padding:6px 2px; border:1px solid #648293; border-radius:4px; background:#304552; color:#fff; font:inherit; cursor:pointer;';
+if (amount === '10%') button.title = '10% of this stock holding after the sale fee';
+button.addEventListener('click', event => {
+event.preventDefault();
+event.stopPropagation();
+const value = stockCashPresetAmount(amount, readStockOwnedShares(controls), readStockCashPrice(controls.scope));
+if (!Number.isFinite(value) || value <= 0) {
+box.querySelector('.tbp-stock-cash-preview').textContent = 'Could not read this stock holding. Reopen its dropdown.';
+return;
+}
+cashInput.value = formatStockCashEntry(String(value));
+cashInput.dispatchEvent(new Event('input', { bubbles: true }));
+});
+presets.appendChild(button);
+});
+cashInput.insertAdjacentElement('afterend', presets);
 const preview = box.querySelector('.tbp-stock-cash-preview');
 const apply = box.querySelector('[data-cash-apply]');
 const currentPrice = () => readStockCashPrice(controls.scope);

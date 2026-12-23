@@ -17,6 +17,11 @@ for (const price of [0.01, 1, 661.31, 10000]) {
 }
 assert.equal(calculate(999, 100).shares, 10);
 assert.equal(calculate(1000, 100).shares, 11);
+assert.equal(context.stockCashPresetAmount('7500000', 0, 0), 7500000);
+assert.equal(context.stockCashPresetAmount('10%', 100, 100), 999);
+assert.equal(calculate(context.stockCashPresetAmount('10%', 100, 100), 100).shares, 10);
+assert(Number.isNaN(context.stockCashPresetAmount('10%', 0, 100)));
+assert(Number.isNaN(context.stockCashPresetAmount('10%', 100, NaN)));
 assert.equal(calculate(0, 100), null);
 assert.equal(calculate(1000, 0), null);
 assert.equal(calculate(NaN, 100), null);
